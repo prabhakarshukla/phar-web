@@ -47,14 +47,37 @@ project's exposed API schemas in the dashboard before the frontend can query the
 a one-time project setting (docs/architecture.md), not part of the migration SQL.
 
 **Security-definer functions:**
-Three functions use `SECURITY DEFINER` with explicit `search_path`:
+Seven functions use `SECURITY DEFINER` with explicit `search_path = public, pg_temp`:
+- `public.current_user_role()` — returns user's role (no input params, prevents impersonation)
+- `public.current_user_is_active()` — returns whether user's profile is active
 - `admin.set_updated_at()` — maintains `updated_at` on all tables
+- `admin.stamp_updated_by()` — auto-stamps `updated_by = auth.uid()` on stock_records
+- `admin.stamp_imported_by()` — auto-stamps `imported_by = auth.uid()` on stock_import_history
 - `admin.protect_last_owner()` — prevents deleting/demoting the last active owner
 - `public.handle_new_user()` — auto-creates profile on Auth signup, hardcodes `role = 'staff'`
 
+None accept input parameters; `auth.uid()` is used internally. EXECUTE is revoked from
+`PUBLIC` and granted only to `authenticated`.
+
+**RLS recursion elimination:**
+Profile-role checks in policies use `public.current_user_role()` and
+`public.current_user_is_active()` instead of direct subqueries on `admin.profiles`.
+PostgreSQL does NOT automatically bypass RLS for ordinary subqueries — the SECURITY
+DEFINER helpers are required to prevent infinite recursion.
+
 **Last-owner protection:**
-A database trigger prevents deleting or demoting the last active owner profile, enforced
-at the database level (not just documented).
+`admin.protect_last_owner()` trigger returns `OLD` for DELETE when allowed,
+`NEW` for UPDATE when allowed, and raises an exception when the operation would leave
+zero active owners. The count excludes the row being modified.
+
+**Auto-stamp triggers:**
+`stamp_updated_by` and `stamp_imported_by` triggers run `BEFORE INSERT OR UPDATE` and
+set the audit field to `auth.uid()`. Callers cannot spoof another user's ID.
+`imported_by` is preserved (not changed) on UPDATE.
+
+**Migration repeatability:**
+The migration is one-time: `CREATE TABLE` without `IF NOT EXISTS`. Triggers use
+`DROP TRIGGER IF EXISTS` before `CREATE TRIGGER` for repeatable trigger creation.
 
 **Alternatives considered:**
 - Firebase — rejected: NoSQL document model less natural for structured stock/licence data;

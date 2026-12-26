@@ -61,19 +61,19 @@ Staff members (role = `staff`, is_active = true) can:
 |---|---|
 | Read public pharmacy/licence/pharmacist/medicine data | Yes |
 | Read private profiles, stock records, import history, contacts, documents | Yes |
-| Create stock records (`updated_by` = own auth ID) | Yes |
-| Update stock records (`updated_by` = own auth ID) | Yes |
+| Create stock records (`updated_by` auto-stamped to own auth ID) | Yes |
+| Update stock records (`updated_by` auto-stamped to own auth ID) | Yes |
 | Delete stock records | No |
-| Create import history (`imported_by` = own auth ID) | Yes |
-| Update own import history rows | Yes |
+| Create import history (`imported_by` auto-stamped to own auth ID) | Yes |
+| Update import history (`imported_by` preserved, not changed) | Yes |
 | Delete import history | No |
 | Change any user's role (including their own) | No |
 | Modify owner accounts | No |
 | Delete medicines | No |
 
-Staff write policies use `with check` to stamp `updated_by = auth.uid()` or
-`imported_by = auth.uid()`, ensuring every change is attributed to the user who
-made it.
+Staff write policies use `current_user_role()` and `current_user_is_active()`
+SECURITY DEFINER helpers. `updated_by` and `imported_by` are auto-stamped by
+database triggers — callers cannot spoof another user's ID.
 
 ## 5. Owner permissions
 
@@ -95,35 +95,40 @@ Owners (role = `owner`, is_active = true) can:
 
 ## 6. Inactive account restrictions
 
-- Every role-checking policy includes `and is_active` on the profile row.
+- Every role-checking policy includes `and public.current_user_is_active()`.
 - When a user is deactivated (`is_active = false`), all RLS policies that
   reference their role immediately deny access.
 - The signup trigger (`public.handle_new_user`) creates new profiles with
   `is_active = true` and `role = 'staff'`.
 
-## 7. How role verification works
+## 7. How role verification works (non-recursive)
 
-Every write policy on protected tables checks `admin.profiles` using
-`auth.uid()` (the authenticated user's ID from Supabase Auth):
+Every write policy on protected tables checks the user's role through SECURITY
+DEFINER helper functions instead of direct subqueries on `admin.profiles`:
 
 ```sql
-exists (
-    select 1 from admin.profiles
-    where id = auth.uid() and role = 'owner' and is_active
-)
+public.current_user_role() = 'owner' and public.current_user_is_active()
 ```
 
-- `auth.uid()` is set by Supabase Auth and cannot be forged by the client.
-- The `is_active` check ensures deactivated users lose access immediately.
-- The `role` check enforces owner-only vs staff+owner operations.
+The helper functions:
 
-Client-side role checks (in JavaScript) are supplementary only — RLS is the
-enforcement boundary.
+- **`public.current_user_role()`** — returns the authenticated user's role
+  (`'owner'` or `'staff'`) by reading `admin.profiles` with `auth.uid()`.
+- **`public.current_user_is_active()`** — returns true if the user's profile
+  is active.
+
+Both functions are `SECURITY DEFINER` with `set search_path = public, pg_temp`.
+They bypass RLS on `admin.profiles` internally, so policies calling them do not
+cause infinite recursion. Neither function accepts input parameters, so callers
+cannot impersonate another user — `auth.uid()` is used internally.
+
+`auth.uid()` is set by Supabase Auth and cannot be forged by the client.
 
 ## 8. How role escalation is prevented
 
 - **No staff write policy on `admin.profiles`**: Staff has only SELECT on their
-  own profile row. Staff cannot INSERT, UPDATE, or DELETE any profile row.
+  own profile row (`auth.uid() = id`). Staff cannot INSERT, UPDATE, or DELETE
+  any profile row — including their own.
 - **Role changes require owner policy**: Only the `owner` role can modify
   `admin.profiles`, including changing the `role` column.
 - **Auth metadata is never trusted**: `raw_user_meta_data` is used only for
@@ -133,7 +138,42 @@ enforcement boundary.
   privileges so it can create the profile row despite the new user having no
   RLS write privilege.
 
-## 9. How to apply the migration to a new client's Supabase project
+## 9. Auto-stamp audit fields
+
+Two database triggers automatically stamp audit fields, preventing callers from
+spoofing another user's identity:
+
+| Trigger | Table | Fires on | Behavior |
+|---|---|---|---|
+| `stamp_updated_by` | `admin.stock_records` | BEFORE INSERT OR UPDATE | Sets `updated_by = auth.uid()` |
+| `stamp_imported_by` | `admin.stock_import_history` | BEFORE INSERT OR UPDATE | Sets `imported_by = auth.uid()` on INSERT only; preserves original on UPDATE |
+
+RLS policies still enforce that only active staff/owners can insert or update
+these tables — the trigger only handles the audit field value.
+
+## 10. Last-owner protection
+
+A database trigger (`admin.protect_last_owner`) runs `BEFORE DELETE OR UPDATE`
+on `admin.profiles`:
+
+- **DELETE**: Returns `OLD` (allows deletion) if another active owner exists.
+  Raises an exception if this is the last active owner.
+- **UPDATE**: Returns `NEW` (allows update) if the operation doesn't remove
+  the last active owner. Raises an exception if demoting or deactivating the
+  last active owner.
+- The count excludes the row being modified (`id <> old.id`), so deleting
+  owner A when owner B is active is allowed.
+
+Recovery if the last owner is removed through direct SQL Editor access:
+
+```sql
+-- Promote any active staff user to owner:
+update admin.profiles
+set role = 'owner'
+where id = '<staff-user-id>' and is_active;
+```
+
+## 11. How to apply the migration to a new client's Supabase project
 
 1. Create a new Supabase project for the client (client provides their own
    email/account; this repository creates no accounts).
@@ -143,11 +183,11 @@ enforcement boundary.
 5. Verify no errors in the SQL Editor output.
 6. Add `public_info` and `admin` to the project's exposed API schemas
    (Dashboard → Project Settings → API → Exposed schemas).
-7. Bootstrap the first owner (see section 11).
+7. Bootstrap the first owner (see section 12).
 8. Configure `SUPABASE_URL` and `SUPABASE_ANON_KEY` in the client's frontend
    environment (Cloudflare Pages or other hosting).
 
-## 10. Required Supabase dashboard configuration
+## 12. Required Supabase dashboard configuration
 
 - **Exposed API schemas**: Add both `public_info` and `admin`. Supabase's
   auto-generated REST/GraphQL API exposes only the `public` schema by default.
@@ -157,7 +197,7 @@ enforcement boundary.
 - **Auth**: Email/password or OTP sign-up enabled. The signup trigger
   automatically creates profile rows.
 
-## 11. How to bootstrap the first owner securely
+## 13. How to bootstrap the first owner securely
 
 After the migration runs, every new signup gets role `staff` by default. There
 is no owner until one is manually promoted:
@@ -181,7 +221,7 @@ select id, full_name, role, is_active from admin.profiles;
 Until step 3 is completed, no owner exists, so no one can manage pharmacy
 information, staff accounts, or delete records.
 
-## 12. How to verify RLS policies
+## 14. How to verify RLS policies
 
 In the Supabase SQL Editor, run these checks:
 
@@ -192,17 +232,21 @@ from pg_tables
 join pg_class on pg_class.relname = tablename
 where schemaname in ('public_info','admin');
 
--- Confirm anon has no admin schema access
--- (Attempting to query admin tables as anon should fail)
-
 -- Confirm each table has policies
 select schemaname, tablename, policyname, cmd
 from pg_policies
 where schemaname in ('public_info','admin')
 order by schemaname, tablename, cmd;
+
+-- Confirm function execution permissions
+select proname, prodefid::regrole as owner, prosecdef as security_definer
+from pg_proc
+where proname in ('current_user_role','current_user_is_active',
+                  'set_updated_at','stamp_updated_by','stamp_imported_by',
+                  'protect_last_owner','handle_new_user');
 ```
 
-## 13. Common setup errors and recovery steps
+## 15. Common setup errors and recovery steps
 
 | Error | Cause | Recovery |
 |---|---|---|
@@ -210,24 +254,18 @@ order by schemaname, tablename, cmd;
 | "permission denied for table" | Missing GRANT or RLS policy | Verify GRANTs and policies were applied |
 | "cannot delete last active owner" | `protect_last_owner` trigger blocked the operation | Promote another user to owner first, then delete |
 | Signup creates no profile row | Trigger not created or function error | Verify `on_auth_user_created` trigger and `handle_new_user` function |
-| No owner exists after migration | First owner not promoted | Run the bootstrap SQL in section 11 |
+| No owner exists after migration | First owner not promoted | Run the bootstrap SQL in section 13 |
+| "permission denied for function" | Missing EXECUTE grant on SECURITY DEFINER helper | Grant execute to `authenticated` on helper functions |
 
 **Last-owner lockout recovery:** If the last owner is deleted or deactivated
 directly in SQL Editor (bypassing the trigger), recovery requires direct SQL
-Editor access as the postgres/superuser role:
+Editor access as the postgres/superuser role (see section 10).
 
-```sql
--- Promote any active staff user to owner:
-update admin.profiles
-set role = 'owner'
-where id = '<staff-user-id>' and is_active;
-```
-
-## 14. Security limitations and manual steps
+## 16. Security limitations and manual steps
 
 - **Last-owner protection is a trigger, not a constraint**: It can be bypassed
   by direct SQL Editor access as postgres/superuser. Documented recovery
-  procedure exists (section 13).
+  procedure exists (section 15).
 - **First owner is manual**: There is no automated self-promotion path. The
   client must be walked through the bootstrap SQL.
 - **Custom schema exposure is manual**: Must be configured in the Supabase
@@ -235,7 +273,23 @@ where id = '<staff-user-id>' and is_active;
 - **No live database testing in this repository**: The migration is validated
   by static SQL audit only. Live Supabase validation must be performed by the
   client during their deployment.
-- **RLS recursion on admin.profiles**: Policies on `admin.profiles` reference
-  the same table in subqueries. PostgreSQL evaluates such subqueries without
-  RLS (using table-owner privileges), so there is no infinite recursion. This
-  is documented PostgreSQL behavior.
+- **Migration is one-time**: The migration is designed to be applied once to an
+  empty Supabase project. Re-applying it will fail on `CREATE TABLE` (no
+  `IF NOT EXISTS`) — triggers use `DROP TRIGGER IF EXISTS` for repeatable
+  trigger creation only.
+
+## 17. Validation script
+
+`tests/rls-validation.sql` contains executable test cases for:
+- Anonymous public SELECT / admin access denial / write denial
+- Staff own profile access / role change denial / cross-user modification denial
+- Owner profile management
+- Staff medicine update/delete, owner medicine delete
+- Staff stock record insert/update, auto-stamp of `updated_by`
+- `updated_by` spoofing prevention
+- Inactive account denial
+- Last-owner protection and non-last-owner operations
+- RLS recursion absence
+- `imported_by` spoofing prevention
+
+Run these against a disposable test database, never against a client database.

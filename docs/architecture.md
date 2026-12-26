@@ -110,21 +110,48 @@ Filenames lowercase. No unnecessary abstraction or excessive folders.
 
 | Function | Purpose | Security |
 |---|---|---|
+| `public.current_user_role()` | Returns authenticated user's role (`owner`/`staff`) | SECURITY DEFINER, explicit `search_path`, no input params |
+| `public.current_user_is_active()` | Returns true if user's profile is active | SECURITY DEFINER, explicit `search_path`, no input params |
 | `admin.set_updated_at()` | Maintains `updated_at` on all tables | SECURITY DEFINER, explicit `search_path` |
+| `admin.stamp_updated_by()` | Auto-stamps `updated_by = auth.uid()` on stock_records | SECURITY DEFINER, explicit `search_path` |
+| `admin.stamp_imported_by()` | Auto-stamps `imported_by = auth.uid()` on stock_import_history | SECURITY DEFINER, explicit `search_path` |
 | `admin.protect_last_owner()` | Prevents deleting/demoting the last active owner | SECURITY DEFINER, explicit `search_path` |
 | `public.handle_new_user()` | Auto-creates profile on Auth signup | SECURITY DEFINER, explicit `search_path`, hardcodes `role = 'staff'` |
 
 All security-definer functions use `set search_path = public, pg_temp` to prevent
-search_path injection attacks.
+search_path injection attacks. None accept input parameters, so callers cannot
+impersonate another user — `auth.uid()` is used internally.
+
+### Base table privileges
+
+RLS restricts rows; GRANTs enable base table access:
+
+- `anon`: `USAGE` on `public_info`; `SELECT` on all `public_info` tables. No access to
+  `admin` schema (defense in depth).
+- `authenticated`: `USAGE` on both schemas; `SELECT` on all tables;
+  `INSERT/UPDATE/DELETE` on all `public_info` and `admin` tables. RLS policies then
+  restrict which rows each authenticated user can touch.
+
+Without these grants, RLS policies are unreachable because the role lacks the base
+privilege. The migration includes them; do not remove them.
+
+### Auto-stamp triggers
+
+| Trigger | Table | Fires on | Behavior |
+|---|---|---|---|
+| `stamp_updated_by` | `admin.stock_records` | BEFORE INSERT OR UPDATE | Sets `updated_by = auth.uid()` |
+| `stamp_imported_by` | `admin.stock_import_history` | BEFORE INSERT OR UPDATE | Sets `imported_by = auth.uid()` on INSERT only; preserves original on UPDATE |
+
+These triggers prevent callers from spoofing another user's ID. RLS policies still
+enforce that only active staff/owners can insert or update these tables.
 
 ### Indexes
 
 - Primary key indexes (automatic).
 - Unique constraint indexes (automatic).
-- Foreign key columns used in RLS subqueries (`admin.profiles.id`, `admin.profiles.role`) —
-  `id` is the primary key; role filtering scans profiles by `auth.uid()`, which is the
-  authenticated user's own row — no additional index required at this scale.
 - `medicines.updated_at` supports the public "last updated" display.
+- No additional indexes required: role filtering in policies uses `auth.uid()` against
+  `admin.profiles.id` (primary key), evaluated via SECURITY DEFINER helpers.
 
 ### RLS policies
 
@@ -132,15 +159,23 @@ Each table has policies split by command type (SELECT / INSERT / UPDATE / DELETE
 No `WITH CHECK` on DELETE policies (PostgreSQL does not support it). Policies on the
 same table are ORed together by PostgreSQL.
 
+Profile-role checks use SECURITY DEFINER helpers (`public.current_user_role()`,
+`public.current_user_is_active()`) instead of direct subqueries on `admin.profiles`,
+eliminating RLS recursion. PostgreSQL does NOT automatically bypass RLS for ordinary
+subqueries — the helpers are required.
+
 - **`public_info` tables**: Public SELECT for `anon, authenticated using (true)`.
   Owner-only INSERT/UPDATE/DELETE.
   Medicines: staff+owner INSERT/UPDATE; owner-only DELETE.
-- **`admin.profiles`**: Staff SELECT own row only; owners SELECT/INSERT/UPDATE/DELETE all.
-  No staff write policy — staff cannot change their own or another user's role.
+- **`admin.profiles`**: Staff SELECT own row only (`auth.uid() = id`); owners
+  SELECT/INSERT/UPDATE/DELETE all. No staff write policy — staff cannot change their
+  own or another user's role.
 - **`admin.stock_records`**: Staff+owner SELECT/INSERT/UPDATE; owner-only DELETE.
-  `updated_by = auth.uid()` in `with check` for stamping.
-- **`admin.stock_import_history`**: Staff+owner SELECT/INSERT/UPDATE own rows; owner-only DELETE.
-- **`admin.pharmacist_contacts` and `admin.licence_documents`**: Staff+owner SELECT; owner-only write.
+  `updated_by` auto-stamped by trigger (not set via `with check`).
+- **`admin.stock_import_history`**: Staff+owner SELECT/INSERT/UPDATE; owner-only DELETE.
+  `imported_by` auto-stamped on INSERT only (preserved on UPDATE).
+- **`admin.pharmacist_contacts` and `admin.licence_documents`**: Staff+owner SELECT;
+  owner-only write.
 
 ### Weekly stock updates and last-updated date
 
