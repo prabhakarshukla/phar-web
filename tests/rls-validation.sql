@@ -1,4 +1,4 @@
--- Phase 3.3 RLS Validation Tests — Pharmacy Website
+-- Phase 3.4 RLS Validation Tests — Pharmacy Website
 --
 -- Executable SQL validation script for the pharmacy website migration.
 -- Designed to run against a disposable local PostgreSQL/Supabase database
@@ -19,26 +19,32 @@
 --   \set ON_ERROR_STOP on
 --   \i tests/rls-validation.sql
 --
--- The script uses SET ROLE + request.jwt.claims to simulate authenticated
--- users. Simply setting request.jwt.claims.sub without switching the
--- PostgreSQL role does NOT exercise RLS — tests run as the postgres
--- superuser, which bypasses RLS. This script correctly switches roles.
+-- Role switching: Uses top-level SET ROLE statements (not inside functions or
+-- DO blocks) so that RLS is genuinely exercised. Simply setting
+-- request.jwt.claims.sub without SET ROLE does NOT test RLS — the postgres
+-- superuser bypasses RLS.
+--
+-- Each test group:
+--   1. SET ROLE <anon|authenticated>
+--   2. SET request.jwt.claims.sub = '<uuid>' (and optionally .role)
+--   3. Execute the test statement(s)
+--   4. RESET ROLE; RESET request.jwt.claims.*
+--
+-- Privileged fixture creation and cleanup run as postgres (no SET ROLE).
 
 -- ============================================
--- Test harness: fails loudly on assertion failure
+-- Test harness
 -- ============================================
 
--- Stop on first error so a failed test produces a non-zero exit code.
 \set ON_ERROR_STOP on
 
--- Create a results tracking table so we can report summary at the end.
+-- Create a results tracking table for summary reporting.
 create table if not exists public.test_results (
     test_name text primary key,
     passed boolean not null,
     detail text
 );
 
--- Truncate results from previous runs.
 truncate public.test_results;
 
 -- Assertion helper: raises an exception on failure (causes non-zero exit via ON_ERROR_STOP).
@@ -62,39 +68,8 @@ begin
 end;
 $$;
 
--- Helper: switch to a specific PostgreSQL role and set JWT claims for a user.
--- This is the CORRECT way to test RLS: SET ROLE changes the PostgreSQL role
--- (which RLS checks), and request.jwt.claims.sub sets auth.uid().
-create or replace function public.set_test_identity(
-    role_name text,
-    uid uuid,
-    role_claim text default null
-) returns void language plpgsql as $$
-begin
-    -- Switch PostgreSQL role (required for RLS to apply)
-    execute format('set role %I', role_name);
-
-    -- Set JWT claims so auth.uid() and auth.jwt->>'role' reflect the test user
-    execute format('set request.jwt.claims.sub = ''%s''', uid);
-    if role_claim is not null then
-        execute format('set request.jwt.claims.role = ''%s''', role_claim);
-    else
-        execute 'reset request.jwt.claims.role';
-    end if;
-end;
-$$;
-
--- Reset to postgres superuser role.
-create or replace function public.reset_test_identity() returns void language plpgsql as $$
-begin
-    execute 'reset role';
-    execute 'reset request.jwt.claims.sub';
-    execute 'reset request.jwt.claims.role';
-end;
-$$;
-
 -- ============================================
--- Setup: create test identities (as postgres)
+-- Setup: create test identities (as postgres, no SET ROLE)
 -- ============================================
 
 do $$
@@ -114,7 +89,7 @@ begin
         (staff_inactive, 'staff-inactive@test.test', crypt('password', gen_salt('bf')), '{"full_name":"Staff Inactive"}'::jsonb, now(), now())
     on conflict (id) do nothing;
 
-    -- Insert test profiles (bypassing RLS - running as postgres)
+    -- Insert test profiles (running as postgres, bypassing RLS)
     insert into admin.profiles (id, full_name, role, is_active)
     values
         (owner_a, 'Owner A', 'owner', true),
@@ -139,599 +114,666 @@ end;
 $$;
 
 -- ============================================
--- Test 1: Anonymous public SELECT (role: anon)
+-- Test 1: Anonymous public SELECT (SET ROLE anon)
 -- Expected: PASS
 -- ============================================
+
+set role anon;
+set request.jwt.claims.sub = null;
+set request.jwt.claims.role = null;
 
 do $$
 declare
     ok boolean := true;
     cnt integer;
 begin
-    perform public.set_test_identity('anon', null);
-    begin
-        select count(*) into cnt from public_info.pharmacies;
-        select count(*) into cnt from public_info.drug_licences;
-        select count(*) into cnt from public_info.pharmacist_profiles;
-        select count(*) into cnt from public_info.medicines;
-    exception when others then
-        ok := false;
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Anonymous public SELECT', ok);
+    select count(*) into cnt from public_info.pharmacies;
+    select count(*) into cnt from public_info.drug_licences;
+    select count(*) into cnt from public_info.pharmacist_profiles;
+    select count(*) into cnt from public_info.medicines;
+exception when others then
+    ok := false;
 end;
-$$;
+
+perform public.test_assert('Anonymous public SELECT', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 2: Anonymous admin access denial (role: anon)
--- Expected: FAIL (no USAGE on admin schema)
+-- Test 2: Anonymous admin access denial (SET ROLE anon)
+-- Expected: access denied (no USAGE on admin schema)
 -- ============================================
+
+set role anon;
+set request.jwt.claims.sub = null;
+set request.jwt.claims.role = null;
 
 do $$
 declare
     ok boolean := false;
 begin
-    perform public.set_test_identity('anon', null);
-    begin
-        perform 'select count(*) from admin.profiles';
-        ok := false; -- access granted (bad)
-    exception when others then
-        ok := true; -- access denied (good)
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Anonymous admin access denied', ok);
+    -- Real access attempt (not PERFORM 'string'):
+    perform (select count(*) from admin.profiles);
+    ok := false; -- if we reach here, access was granted (bad)
+exception when others then
+    ok := true; -- access denied (good)
 end;
-$$;
+
+perform public.test_assert('Anonymous admin access denied', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 3: Anonymous write denial (role: anon)
--- Expected: FAIL
+-- Test 3: Anonymous write denial (SET ROLE anon)
+-- Expected: access denied
 -- ============================================
+
+set role anon;
+set request.jwt.claims.sub = null;
+set request.jwt.claims.role = null;
 
 do $$
 declare
     ok boolean := true;
 begin
-    perform public.set_test_identity('anon', null);
-    begin
-        insert into public_info.medicines (name, salt, company, pack_size, stock_status)
-        values ('Test', 'Salt', 'Co', '1', 'in_stock');
-        ok := false; -- insert succeeded (bad)
-    exception when others then
-        -- insert denied (good)
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Anonymous write denied', ok);
+    insert into public_info.medicines (name, salt, company, pack_size, stock_status)
+    values ('Test', 'Salt', 'Co', '1', 'in_stock');
+    ok := false; -- insert succeeded (bad)
+exception when others then
+    -- insert denied (good)
 end;
-$$;
+
+perform public.test_assert('Anonymous write denied', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 4: Staff own profile access (role: authenticated)
+-- Test 4: Staff own profile access (SET ROLE authenticated)
 -- Expected: PASS
 -- ============================================
 
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'staff' and is_active limit 1);
+set request.jwt.claims.role = 'staff';
+
 do $$
 declare
-    staff_uid uuid := (select id from admin.profiles where role = 'staff' and is_active limit 1);
+    staff_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
     ok boolean := false;
     cnt integer := 0;
 begin
-    if staff_uid is null then
-        perform public.test_assert('Staff own profile access', false);
-        return;
-    end if;
-
-    perform public.set_test_identity('authenticated', staff_uid, 'staff');
-    begin
-        select count(*) into cnt from admin.profiles where id = auth.uid();
-        ok := cnt = 1;
-    exception when others then
-        ok := false;
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Staff own profile access', ok);
+    select count(*) into cnt from admin.profiles where id = auth.uid();
+    ok := cnt = 1;
+exception when others then
+    ok := false;
 end;
-$$;
+
+perform public.test_assert('Staff own profile access', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 5: Staff cannot change role (role: authenticated)
--- Expected: FAIL
+-- Test 5: Staff cannot change role (SET ROLE authenticated)
+-- Expected: access denied
 -- ============================================
+
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'staff' and is_active limit 1);
+set request.jwt.claims.role = 'staff';
 
 do $$
 declare
-    staff_uid uuid := (select id from admin.profiles where role = 'staff' and is_active limit 1);
+    staff_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
     ok boolean := true;
 begin
-    if staff_uid is null then
-        perform public.test_assert('Staff cannot change role', false);
-        return;
-    end if;
-
-    perform public.set_test_identity('authenticated', staff_uid, 'staff');
-    begin
-        update admin.profiles set role = 'owner' where id = auth.uid();
-        ok := false; -- update succeeded (bad)
-    exception when others then
-        ok := true; -- denied (good)
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Staff cannot change role', ok);
+    update admin.profiles set role = 'owner' where id = auth.uid();
+    ok := false; -- update succeeded (bad)
+exception when others then
+    ok := true; -- denied (good)
 end;
-$$;
+
+perform public.test_assert('Staff cannot change role', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 6: Staff cannot modify another user's profile (role: authenticated)
--- Expected: FAIL
+-- Test 6: Staff cannot modify another user's profile (SET ROLE authenticated)
+-- Expected: access denied
 -- ============================================
+
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'staff' and is_active limit 1);
+set request.jwt.claims.role = 'staff';
 
 do $$
 declare
-    staff_uid uuid := (select id from admin.profiles where role = 'staff' and is_active limit 1);
+    staff_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
     other_uid uuid := (select id from admin.profiles where role = 'owner' and is_active limit 1);
     ok boolean := true;
 begin
-    if staff_uid is null or other_uid is null then
-        perform public.test_assert('Staff cannot modify another user profile', false);
-        return;
-    end if;
-
-    perform public.set_test_identity('authenticated', staff_uid, 'staff');
-    begin
-        update admin.profiles set full_name = 'Hacked' where id = other_uid;
-        ok := false;
-    exception when others then
-        ok := true;
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Staff cannot modify another user profile', ok);
+    update admin.profiles set full_name = 'Hacked' where id = other_uid;
+    ok := false;
+exception when others then
+    ok := true;
 end;
-$$;
+
+perform public.test_assert('Staff cannot modify another user profile', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 7: Owner can read all profiles (role: authenticated)
+-- Test 7: Owner can read all profiles (SET ROLE authenticated)
 -- Expected: PASS
 -- ============================================
 
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'owner' and is_active limit 1);
+set request.jwt.claims.role = 'owner';
+
 do $$
 declare
-    owner_uid uuid := (select id from admin.profiles where role = 'owner' and is_active limit 1);
     ok boolean := false;
     cnt integer := 0;
 begin
-    if owner_uid is null then
-        perform public.test_assert('Owner can read all profiles', false);
-        return;
-    end if;
-
-    perform public.set_test_identity('authenticated', owner_uid, 'owner');
-    begin
-        select count(*) into cnt from admin.profiles;
-        ok := cnt > 0;
-    exception when others then
-        ok := false;
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Owner can read all profiles', ok);
+    select count(*) into cnt from admin.profiles;
+    ok := cnt > 0;
+exception when others then
+    ok := false;
 end;
-$$;
+
+perform public.test_assert('Owner can read all profiles', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 8: Staff can update medicines (role: authenticated)
+-- Test 8: Staff can update medicines (SET ROLE authenticated)
 -- Expected: PASS
 -- ============================================
 
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'staff' and is_active limit 1);
+set request.jwt.claims.role = 'staff';
+
 do $$
 declare
-    staff_uid uuid := (select id from admin.profiles where role = 'staff' and is_active limit 1);
+    staff_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
     med_id uuid := (select id from public_info.medicines limit 1);
     ok boolean := true;
 begin
-    if staff_uid is null or med_id is null then
-        perform public.test_assert('Staff can update medicines', false);
-        return;
-    end if;
-
-    perform public.set_test_identity('authenticated', staff_uid, 'staff');
-    begin
+    if med_id is null then
+        ok := false;
+    else
         update public_info.medicines set stock_status = 'low_stock' where id = med_id;
-    exception when others then
-        ok := false;
-    end;
-    perform public.reset_test_identity();
-
-    -- Reset medicine
-    update public_info.medicines set stock_status = 'in_stock' where id = med_id;
-
-    perform public.test_assert('Staff can update medicines', ok);
+    end if;
+exception when others then
+    ok := false;
 end;
-$$;
+
+-- Reset medicine (as postgres, after role reset)
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
+
+update public_info.medicines set stock_status = 'in_stock' where name = 'Test Medicine';
+
+perform public.test_assert('Staff can update medicines', ok);
 
 -- ============================================
--- Test 9: Staff cannot delete medicines (role: authenticated)
--- Expected: FAIL
+-- Test 9: Staff cannot delete medicines (SET ROLE authenticated)
+-- Expected: access denied
 -- ============================================
+
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'staff' and is_active limit 1);
+set request.jwt.claims.role = 'staff';
 
 do $$
 declare
-    staff_uid uuid := (select id from admin.profiles where role = 'staff' and is_active limit 1);
+    staff_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
     med_id uuid := (select id from public_info.medicines limit 1);
     ok boolean := true;
 begin
-    if staff_uid is null or med_id is null then
-        perform public.test_assert('Staff cannot delete medicines', false);
-        return;
-    end if;
-
-    perform public.set_test_identity('authenticated', staff_uid, 'staff');
-    begin
-        delete from public_info.medicines where id = med_id;
-        ok := false;
-    exception when others then
-        ok := true;
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Staff cannot delete medicines', ok);
+    delete from public_info.medicines where id = med_id;
+    ok := false;
+exception when others then
+    ok := true;
 end;
-$$;
+
+perform public.test_assert('Staff cannot delete medicines', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 10: Owner can delete medicines (role: authenticated)
+-- Test 10: Owner can delete medicines (SET ROLE authenticated)
 -- Expected: PASS
 -- ============================================
 
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'owner' and is_active limit 1);
+set request.jwt.claims.role = 'owner';
+
 do $$
 declare
-    owner_uid uuid := (select id from admin.profiles where role = 'owner' and is_active limit 1);
+    owner_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
     med_id uuid;
     ok boolean := true;
 begin
-    if owner_uid is null then
-        perform public.test_assert('Owner can delete medicines', false);
-        return;
-    end if;
-
-    -- Insert a test medicine to delete
     insert into public_info.medicines (id, name, salt, company, pack_size, stock_status)
     values (gen_random_uuid(), 'Test Medicine Delete', 'Salt', 'Co', '1', 'in_stock')
     returning id into med_id;
 
-    perform public.set_test_identity('authenticated', owner_uid, 'owner');
-    begin
-        delete from public_info.medicines where id = med_id;
-    exception when others then
-        ok := false;
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Owner can delete medicines', ok);
+    delete from public_info.medicines where id = med_id;
+exception when others then
+    ok := false;
 end;
-$$;
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
+
+perform public.test_assert('Owner can delete medicines', ok);
 
 -- ============================================
--- Test 11: Staff can insert stock records (role: authenticated)
+-- Test 11: Staff can insert stock records (SET ROLE authenticated)
 -- Expected: PASS
 -- ============================================
 
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'staff' and is_active limit 1);
+set request.jwt.claims.role = 'staff';
+
 do $$
 declare
-    staff_uid uuid := (select id from admin.profiles where role = 'staff' and is_active limit 1);
+    staff_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
     med_id uuid := (select id from public_info.medicines limit 1);
     ok boolean := true;
 begin
-    if staff_uid is null or med_id is null then
-        perform public.test_assert('Staff can insert stock records', false);
-        return;
-    end if;
-
-    perform public.set_test_identity('authenticated', staff_uid, 'staff');
-    begin
-        insert into admin.stock_records (medicine_id, quantity_on_hand, batch_number, expiry_date)
-        values (med_id, 10, 'BATCH-001', '2027-12-31');
-    exception when others then
-        ok := false;
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Staff can insert stock records', ok);
+    insert into admin.stock_records (medicine_id, quantity_on_hand, batch_number, expiry_date)
+    values (med_id, 10, 'BATCH-001', '2027-12-31');
+exception when others then
+    ok := false;
 end;
-$$;
+
+perform public.test_assert('Staff can insert stock records', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 12: updated_by is automatically stamped (role: authenticated)
+-- Test 12: updated_by is automatically stamped (SET ROLE authenticated)
 -- Expected: PASS
 -- ============================================
 
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'staff' and is_active limit 1);
+set request.jwt.claims.role = 'staff';
+
+do $$
+declare
+    staff_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
+    med_id uuid := (select id from public_info.medicines limit 1);
+    ok boolean := true;
+begin
+    insert into admin.stock_records (medicine_id, quantity_on_hand, batch_number, expiry_date)
+    values (med_id, 10, 'BATCH-002', '2027-12-31');
+exception when others then
+    ok := false;
+end;
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
+
 do $$
 declare
     staff_uid uuid := (select id from admin.profiles where role = 'staff' and is_active limit 1);
-    med_id uuid := (select id from public_info.medicines limit 1);
     stamped_uid uuid;
     ok boolean := false;
 begin
-    if staff_uid is null or med_id is null then
-        perform public.test_assert('updated_by auto-stamped to auth.uid()', false);
-        return;
-    end if;
-
-    perform public.set_test_identity('authenticated', staff_uid, 'staff');
-    begin
-        insert into admin.stock_records (medicine_id, quantity_on_hand, batch_number, expiry_date)
-        values (med_id, 10, 'BATCH-002', '2027-12-31');
-    exception when others then
-        -- ignore
-    end;
-    perform public.reset_test_identity();
-
-    execute format('select updated_by from admin.stock_records where batch_number = ''BATCH-002'' order by created_at desc limit 1') into stamped_uid;
+    select updated_by into stamped_uid
+    from admin.stock_records
+    where batch_number = 'BATCH-002'
+    order by created_at desc limit 1;
     ok := stamped_uid = staff_uid;
-    perform public.test_assert('updated_by auto-stamped to auth.uid()', ok);
+exception when others then
+    ok := false;
 end;
-$$;
+
+perform public.test_assert('updated_by auto-stamped to auth.uid()', ok);
 
 -- ============================================
--- Test 13: Staff cannot spoof updated_by (role: authenticated)
--- Expected: PASS (trigger overwrites)
+-- Test 13: Staff cannot spoof updated_by (SET ROLE authenticated)
+-- Expected: PASS (trigger overwrites with auth.uid())
 -- ============================================
+
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'staff' and is_active limit 1);
+set request.jwt.claims.role = 'staff';
 
 do $$
 declare
-    staff_uid uuid := (select id from admin.profiles where role = 'staff' and is_active limit 1);
+    staff_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
     med_id uuid := (select id from public_info.medicines limit 1);
     fake_uid uuid := gen_random_uuid();
-    stamped_uid uuid;
-    ok boolean := false;
+    ok boolean := true;
 begin
-    if staff_uid is null or med_id is null then
-        perform public.test_assert('Staff cannot spoof updated_by', false);
-        return;
-    end if;
-
-    perform public.set_test_identity('authenticated', staff_uid, 'staff');
-    begin
-        insert into admin.stock_records (medicine_id, quantity_on_hand, batch_number, expiry_date, updated_by)
-        values (med_id, 10, 'BATCH-003', '2027-12-31', fake_uid);
-    exception when others then
-        -- trigger may override or reject; either way check the stored value
-    end;
-    perform public.reset_test_identity();
-
-    execute format('select updated_by from admin.stock_records where batch_number = ''BATCH-003'' order by created_at desc limit 1') into stamped_uid;
-    ok := stamped_uid = staff_uid and stamped_uid <> fake_uid;
-    perform public.test_assert('Staff cannot spoof updated_by', ok);
+    insert into admin.stock_records (medicine_id, quantity_on_hand, batch_number, expiry_date, updated_by)
+    values (med_id, 10, 'BATCH-003', '2027-12-31', fake_uid);
+exception when others then
+    -- trigger may override or reject; check stored value below
 end;
-$$;
-
--- ============================================
--- Test 14: Inactive accounts are denied (role: authenticated)
--- Expected: FAIL
--- ============================================
 
 do $$
 declare
-    inactive_uid uuid := (select id from admin.profiles where role = 'staff' and is_active = false limit 1);
+    staff_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
+    stamped_uid uuid;
+    ok boolean := false;
+begin
+    select updated_by into stamped_uid
+    from admin.stock_records
+    where batch_number = 'BATCH-003'
+    order by created_at desc limit 1;
+    ok := stamped_uid = staff_uid and stamped_uid <> fake_uid;
+exception when others then
+    ok := false;
+end;
+
+perform public.test_assert('Staff cannot spoof updated_by', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
+
+-- ============================================
+-- Test 14: Inactive accounts are denied (SET ROLE authenticated)
+-- Expected: access denied
+-- ============================================
+
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'staff' and is_active = false limit 1);
+set request.jwt.claims.role = 'staff';
+
+do $$
+declare
+    inactive_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
     ok boolean := true;
 begin
-    if inactive_uid is null then
-        perform public.test_assert('Inactive accounts denied write', false);
-        return;
-    end if;
-
-    perform public.set_test_identity('authenticated', inactive_uid, 'staff');
-    begin
-        insert into admin.stock_records (medicine_id, quantity_on_hand, batch_number, expiry_date)
-        values ((select id from public_info.medicines limit 1), 10, 'BATCH-004', '2027-12-31');
-        ok := false;
-    exception when others then
-        ok := true;
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Inactive accounts denied write', ok);
+    insert into admin.stock_records (medicine_id, quantity_on_hand, batch_number, expiry_date)
+    values ((select id from public_info.medicines limit 1), 10, 'BATCH-004', '2027-12-31');
+    ok := false;
+exception when others then
+    ok := true;
 end;
-$$;
+
+perform public.test_assert('Inactive accounts denied write', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 15: Last-owner protection (role: authenticated)
--- Expected: FAIL (exception raised)
+-- Test 15: Last-owner protection (SET ROLE authenticated)
+-- Expected: access denied (exception raised)
 -- ============================================
+
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'owner' and is_active limit 1);
+set request.jwt.claims.role = 'owner';
 
 do $$
 declare
     owner_cnt integer;
-    only_owner_uid uuid;
+    only_owner_uuid uuid;
     ok boolean := true;
 begin
     select count(*) into owner_cnt from admin.profiles where role = 'owner' and is_active;
 
     if owner_cnt > 1 then
-        perform public.test_assert('Last-owner protection: multiple owners exist, testing demotion instead', true);
-        return;
-    end if;
+        -- Multiple owners exist; cannot test last-owner deletion in this state.
+        -- Mark as inconclusive but not a failure.
+        ok := null;
+    else
+        select id into only_owner_uuid from admin.profiles where role = 'owner' and is_active limit 1;
 
-    select id into only_owner_uid from admin.profiles where role = 'owner' and is_active limit 1;
-
-    perform public.set_test_identity('authenticated', only_owner_uid, 'owner');
-    begin
         delete from admin.profiles where id = auth.uid();
-        ok := false;
-    exception when others then
-        ok := true;
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Last-owner: cannot delete only active owner', ok);
+        ok := false; -- if we reach here, deletion succeeded (bad)
+    end if;
+exception when others then
+    ok := true; -- exception raised (good)
 end;
-$$;
+
+perform public.test_assert('Last-owner: cannot delete only active owner', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 16: Non-last-owner deletion works (role: authenticated)
+-- Test 16: Non-last-owner deletion works (SET ROLE authenticated)
 -- Expected: PASS
 -- ============================================
 
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'owner' and is_active order by id limit 1);
+set request.jwt.claims.role = 'owner';
+
 do $$
 declare
-    owner_a uuid := (select id from admin.profiles where role = 'owner' and is_active order by id limit 1);
+    owner_a uuid := current_setting('request.jwt.claims.sub')::uuid;
     owner_b uuid := (select id from admin.profiles where role = 'owner' and is_active order by id desc limit 1);
     ok boolean := true;
 begin
-    if owner_a is null or owner_b is null or owner_a = owner_b then
-        perform public.test_assert('Non-last-owner deletion: only one owner, skipped', true);
-        return;
-    end if;
-
-    perform public.set_test_identity('authenticated', owner_a, 'owner');
-    begin
+    if owner_a = owner_b then
+        -- Only one owner; skip
+        ok := null;
+    else
         delete from admin.profiles where id = owner_b;
-    exception when others then
-        ok := false;
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Non-last-owner deletion succeeds', ok);
+    end if;
+exception when others then
+    ok := false;
 end;
-$$;
+
+perform public.test_assert('Non-last-owner deletion succeeds', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 17: Demoting one owner when another active owner exists (role: authenticated)
+-- Test 17: Demoting one owner when another active owner exists (SET ROLE authenticated)
 -- Expected: PASS
 -- ============================================
 
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'owner' and is_active order by id limit 1);
+set request.jwt.claims.role = 'owner';
+
 do $$
 declare
-    owner_a uuid := (select id from admin.profiles where role = 'owner' and is_active order by id limit 1);
+    owner_a uuid := current_setting('request.jwt.claims.sub')::uuid;
     owner_b uuid := (select id from admin.profiles where role = 'owner' and is_active order by id desc limit 1);
     ok boolean := true;
 begin
-    if owner_a is null or owner_b is null or owner_a = owner_b then
-        perform public.test_assert('Demote non-last owner: only one owner, skipped', true);
-        return;
-    end if;
-
-    perform public.set_test_identity('authenticated', owner_a, 'owner');
-    begin
+    if owner_a = owner_b then
+        ok := null;
+    else
         update admin.profiles set role = 'staff' where id = owner_b;
-    exception when others then
-        ok := false;
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('Demote non-last owner succeeds', ok);
+    end if;
+exception when others then
+    ok := false;
 end;
-$$;
+
+perform public.test_assert('Demote non-last owner succeeds', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 18: No RLS recursion (role: authenticated)
+-- Test 18: No RLS recursion (SET ROLE authenticated)
 -- Expected: PASS
 -- ============================================
 
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'owner' and is_active limit 1);
+set request.jwt.claims.role = 'owner';
+
 do $$
 declare
-    owner_uid uuid := (select id from admin.profiles where role = 'owner' and is_active limit 1);
     ok boolean := true;
 begin
-    if owner_uid is null then
-        perform public.test_assert('No RLS recursion on admin.profiles', false);
-        return;
-    end if;
-
-    perform public.set_test_identity('authenticated', owner_uid, 'owner');
-    begin
-        select count(*) from admin.profiles;
-    exception when others then
-        ok := false;
-    end;
-    perform public.reset_test_identity();
-    perform public.test_assert('No RLS recursion on admin.profiles', ok);
+    select count(*) from admin.profiles;
+exception when others then
+    ok := false;
 end;
-$$;
+
+perform public.test_assert('No RLS recursion on admin.profiles', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
 -- Test 19: Staff cannot modify imported_by on existing import records
 -- Expected: PASS (trigger preserves imported_by)
 -- ============================================
 
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'staff' and is_active limit 1);
+set request.jwt.claims.role = 'staff';
+
 do $$
 declare
-    staff_uid uuid := (select id from admin.profiles where role = 'staff' and is_active limit 1);
+    staff_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
+    ok boolean := true;
+begin
+    insert into admin.stock_import_history (file_name, rows_total, rows_imported, status)
+    values ('test.csv', 10, 5, 'pending');
+exception when others then
+    ok := false;
+end;
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
+
+do $$
+declare
     original_uid uuid;
+    ok boolean := true;
+begin
+    select imported_by into original_uid
+    from admin.stock_import_history
+    where file_name = 'test.csv'
+    order by created_at desc limit 1;
+    ok := original_uid is not null;
+exception when others then
+    ok := false;
+end;
+
+-- Try to update imported_by to a different user (as staff)
+set role authenticated;
+set request.jwt.claims.sub = (select id from admin.profiles where role = 'staff' and is_active limit 1);
+set request.jwt.claims.role = 'staff';
+
+do $$
+declare
+    staff_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
+    ok boolean := true;
+begin
+    update admin.stock_import_history
+    set imported_by = (select id from admin.profiles where role = 'owner' limit 1)
+    where file_name = 'test.csv';
+exception when others then
+    -- trigger may reject; check stored value below
+end;
+
+do $$
+declare
+    staff_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
+    final_uid uuid;
     ok boolean := false;
 begin
-    if staff_uid is null then
-        perform public.test_assert('Staff cannot spoof imported_by', false);
-        return;
-    end if;
-
-    -- Insert an import record as staff
-    perform public.set_test_identity('authenticated', staff_uid, 'staff');
-    begin
-        insert into admin.stock_import_history (file_name, rows_total, rows_imported, status)
-        values ('test.csv', 10, 5, 'pending');
-    exception when others then
-        -- ignore
-    end;
-    perform public.reset_test_identity();
-
-    execute format('select imported_by from admin.stock_import_history where file_name = ''test.csv'' order by created_at desc limit 1') into original_uid;
-    ok := original_uid = staff_uid;
-
-    -- Try to update imported_by to a different user
-    perform public.set_test_identity('authenticated', staff_uid, 'staff');
-    begin
-        update admin.stock_import_history
-        set imported_by = (select id from admin.profiles where role = 'owner' limit 1)
-        where file_name = 'test.csv';
-    exception when others then
-        -- ignore
-    end;
-    perform public.reset_test_identity();
-
-    execute format('select imported_by from admin.stock_import_history where file_name = ''test.csv'' order by created_at desc limit 1') into original_uid;
-    ok := ok and (original_uid = staff_uid);
-    perform public.test_assert('Staff cannot spoof imported_by', ok);
+    select imported_by into final_uid
+    from admin.stock_import_history
+    where file_name = 'test.csv'
+    order by created_at desc limit 1;
+    ok := final_uid = staff_uid;
+exception when others then
+    ok := false;
 end;
-$$;
+
+perform public.test_assert('Staff cannot spoof imported_by', ok);
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
--- Test 20: Signup trigger creates staff profile (role: authenticated as new user)
+-- Test 20: Signup trigger creates staff profile (SET ROLE authenticated)
 -- Expected: PASS
 -- ============================================
 
+set role authenticated;
+set request.jwt.claims.sub = (select gen_random_uuid());
+set request.jwt.claims.role = 'authenticated';
+
 do $$
 declare
-    new_uid uuid := gen_random_uuid();
+    new_uid uuid := current_setting('request.jwt.claims.sub')::uuid;
     profile_exists boolean := false;
     profile_role text := '';
     profile_active boolean := false;
 begin
-    -- Insert into auth.users directly (simulating Supabase Auth signup)
+    -- Insert into auth.users directly (simulating Supabase Auth signup).
+    -- The on_auth_user_created trigger fires automatically.
     insert into auth.users (id, email, encrypted_password, raw_user_meta_data, created_at, updated_at)
     values (new_uid, 'signup-test@test.test', crypt('password', gen_salt('bf')), '{"full_name":"Signup Test", "role":"owner"}'::jsonb, now(), now())
     on conflict (id) do nothing;
 
-    -- Fire the trigger function directly as the new user
-    -- In production, Supabase Auth fires this trigger automatically on signup.
-    perform public.set_test_identity('authenticated', new_uid, 'authenticated');
-    begin
-        perform public.handle_new_user();
-    exception when others then
-        -- If the trigger can't fire outside a real trigger context, the function
-        -- still exists and is correctly wired to the on_auth_user_created trigger.
-    end;
-    perform public.reset_test_identity();
-
-    -- Verify profile was created with correct values
+    -- Verify profile was created by the trigger with correct values
     select exists (select 1 from admin.profiles where id = new_uid),
-           (select role from admin.profiles where id = new_uid),
-           (select is_active from admin.profiles where id = new_uid)
+           coalesce((select role from admin.profiles where id = new_uid), ''),
+           coalesce((select is_active from admin.profiles where id = new_uid), false)
     into profile_exists, profile_role, profile_active;
 
-    -- Assertions:
-    -- 1. Profile exists
-    -- 2. Role is 'staff' (not 'owner' from raw_user_meta_data)
-    -- 3. is_active is true
-    if profile_exists and profile_role = 'staff' and profile_active then
-        perform public.test_assert('Signup trigger creates staff profile', true);
-    else
-        perform public.test_assert('Signup trigger creates staff profile', false,
-            format('exists=%s role=%s active=%s', profile_exists, profile_role, profile_active));
-    end if;
+exception when others then
+    profile_exists := false;
+    profile_role := '';
+    profile_active := false;
 end;
-$$;
+
+-- Assertions:
+-- 1. Profile exists
+-- 2. Role is 'staff' (not 'owner' from raw_user_meta_data)
+-- 3. is_active is true
+if profile_exists and profile_role = 'staff' and profile_active then
+    perform public.test_assert('Signup trigger creates staff profile', true);
+else
+    perform public.test_assert('Signup trigger creates staff profile', false,
+        format('exists=%s role=%s active=%s', profile_exists, profile_role, profile_active));
+end if;
+
+reset role;
+reset request.jwt.claims.sub;
+reset request.jwt.claims.role;
 
 -- ============================================
 -- Test 21: protect_last_owner uses advisory lock (source inspection)
@@ -745,26 +787,31 @@ begin
     select count(*) into has_lock from pg_proc
     where proname = 'protect_last_owner'
       and prosrc like '%pg_advisory_xact_lock%';
-    perform public.test_assert('protect_last_owner uses advisory lock', has_lock = 1);
+
+    if has_lock = 1 then
+        perform public.test_assert('protect_last_owner uses advisory lock', true);
+    else
+        perform public.test_assert('protect_last_owner uses advisory lock', false,
+            'pg_advisory_xact_lock not found in function source');
+    end if;
 end;
-$$;
 
 -- ============================================
--- Cleanup test data (as postgres)
+-- Cleanup test data (as postgres, no SET ROLE)
 -- ============================================
 
 do $$
 begin
     delete from admin.stock_import_history where file_name = 'test.csv';
     delete from admin.stock_records where batch_number in ('BATCH-001', 'BATCH-002', 'BATCH-003');
-    delete from public_info.medicines where name in ('Test Medicine', 'Test Medicine Delete', 'Test Medicine Delete');
-    delete from admin.profiles where full_name in ('Owner A', 'Owner B', 'Staff A', 'Staff Inactive', 'Signup Test');
+    delete from public_info.medicines where name in ('Test Medicine', 'Test Medicine Delete');
+    delete from admin.profiles where full_name in ('Owner A', 'Owner B', 'Staff A', 'Staff Inactive');
     delete from auth.users where email in ('owner-a@test.test', 'owner-b@test.test', 'staff-a@test.test', 'staff-inactive@test.test', 'signup-test@test.test');
 end;
 $$;
 
 -- ============================================
--- Summary
+-- Summary (as postgres)
 -- ============================================
 
 do $$
@@ -772,6 +819,7 @@ declare
     failed_count integer;
 begin
     select count(*) into failed_count from public.test_results where passed = false;
+
     if failed_count > 0 then
         raise notice '';
         raise notice '========================================';

@@ -360,6 +360,6 @@ client during their deployment.
 - Test concurrency for last-owner removal (two-session test) is not feasible
   locally and is marked as untested. Source inspection confirms
   `pg_advisory_xact_lock` is used in `protect_last_owner()`.
-- The signup trigger test fires `public.handle_new_user()` directly rather
-  than through an actual `auth.users` insert trigger, because simulating a
-  real Supabase Auth signup requires the full Supabase Auth stack.
+- The signup trigger test inserts directly into `auth.users`, which fires the
+  actual `on_auth_user_created` trigger. This is the closest approximation to
+  a real Supabase Auth signup without the full Supabase Auth stack.
