@@ -294,5 +294,72 @@ Editor access as the postgres/superuser role (see section 10).
 - Last-owner protection and non-last-owner operations
 - RLS recursion absence
 - `imported_by` spoofing prevention
+- Signup trigger creates staff profile
+- Advisory lock in `protect_last_owner`
 
-Run these against a disposable test database, never against a client database.
+### Test prerequisites
+
+1. A disposable local PostgreSQL/Supabase test database (not a client database)
+2. The migration applied: `supabase/migrations/001_initial_schema.sql`
+3. `psql` client installed
+4. The `pgcrypto` extension available (for `crypt()`/`gen_salt()` in test setup)
+
+### Test commands
+
+Run as postgres/superuser:
+
+```bash
+psql -d <test_database> -v ON_ERROR_STOP=on -f tests/rls-validation.sql
+```
+
+The script:
+- Switches PostgreSQL roles with `SET ROLE anon` / `SET ROLE authenticated`
+- Sets JWT claims with `SET request.jwt.claims.sub = '<uuid>'` and
+  `SET request.jwt.claims.role = '<owner|staff>'`
+- Uses `ON_ERROR_STOP` so any failed assertion produces a non-zero exit code
+- Prints `PASS:` or `FAIL:` for each test via `RAISE NOTICE`
+
+### Actual executed test results
+
+**No tests have been executed.** No local PostgreSQL/Supabase instance is
+available in this environment. All test results are pending.
+
+### Tests still pending
+
+All 21 tests in `tests/rls-validation.sql` are untested:
+1. Anonymous public SELECT
+2. Anonymous admin access denial
+3. Anonymous write denial
+4. Staff own profile access
+5. Staff cannot change role
+6. Staff cannot modify another user's profile
+7. Owner can read all profiles
+8. Staff can update medicines
+9. Staff cannot delete medicines
+10. Owner can delete medicines
+11. Staff can insert stock records
+12. `updated_by` auto-stamped
+13. Staff cannot spoof `updated_by`
+14. Inactive accounts denied
+15. Last-owner protection
+16. Non-last-owner deletion works
+17. Demote non-last owner works
+18. No RLS recursion
+19. Staff cannot spoof `imported_by`
+20. Signup trigger creates staff profile
+21. `protect_last_owner` uses advisory lock
+
+### Live Supabase validation
+
+**Not performed.** No live Supabase project exists. The migration is validated
+by static SQL audit only. Live Supabase validation must be performed by the
+client during their deployment.
+
+### Known limitations
+
+- Test concurrency for last-owner removal (two-session test) is not feasible
+  locally and is marked as untested. Source inspection confirms
+  `pg_advisory_xact_lock` is used in `protect_last_owner()`.
+- The signup trigger test fires `public.handle_new_user()` directly rather
+  than through an actual `auth.users` insert trigger, because simulating a
+  real Supabase Auth signup requires the full Supabase Auth stack.
