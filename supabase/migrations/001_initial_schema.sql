@@ -248,6 +248,9 @@ $$;
 -- Prevents deleting, demoting, or deactivating the last active owner.
 -- Returns OLD for DELETE when allowed, NEW for UPDATE when allowed.
 -- Raises an exception when the operation would leave zero active owners.
+-- Uses pg_advisory_xact_lock to serialize concurrent owner-removal operations
+-- so that two concurrent demotions cannot both observe owner_count > 0 and
+-- both succeed, leaving zero active owners.
 create or replace function admin.protect_last_owner()
 returns trigger
 language plpgsql
@@ -257,6 +260,11 @@ as $$
 declare
     owner_count integer;
 begin
+    -- Serialize concurrent owner-removal operations at transaction level.
+    -- The lock key is derived from a fixed integer so all owner removals
+    -- contend on the same lock.
+    perform pg_advisory_xact_lock(987654321);
+
     if tg_op = 'DELETE' then
         select count(*) into owner_count
         from admin.profiles
@@ -281,6 +289,28 @@ begin
     end if;
 
     return null;
+end;
+$$;
+
+-- Signup function: create an admin.profiles row for new Supabase Auth users.
+-- SECURITY DEFINER so it can INSERT into admin.profiles even though the signing-up
+-- user has no RLS write privilege on that table.
+-- Role is hardcoded to 'staff'; raw_user_meta_data is never trusted for role.
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+    insert into admin.profiles (id, full_name, role, is_active)
+    values (
+        new.id,
+        coalesce(new.raw_user_meta_data->>'full_name', new.email, 'New User'),
+        'staff',
+        true
+    );
+    return new;
 end;
 $$;
 

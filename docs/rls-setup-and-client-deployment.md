@@ -163,6 +163,9 @@ on `admin.profiles`:
   last active owner.
 - The count excludes the row being modified (`id <> old.id`), so deleting
   owner A when owner B is active is allowed.
+- **Concurrency**: Uses `pg_advisory_xact_lock` to serialize concurrent
+  owner-removal operations, preventing two simultaneous demotions from both
+  observing a non-zero count and leaving zero active owners.
 
 Recovery if the last owner is removed through direct SQL Editor access:
 
