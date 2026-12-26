@@ -48,8 +48,10 @@ pharmacy-website/
 └── docs/
     ├── architecture.md
     ├── decisions.md
+    ├── frontend.md
     ├── owner-stock-update-guide.md
-    └── compliance-checklist.md
+    ├── compliance-checklist.md
+    └── rls-setup-and-client-deployment.md
 ```
 
 Filenames lowercase. No unnecessary abstraction or excessive folders.
@@ -104,6 +106,17 @@ Filenames lowercase. No unnecessary abstraction or excessive folders.
 - No purchase-rate or selling-price field in any table.
 - `profiles.role` CHECK: `owner` or `staff`.
 
+### Security-definer functions
+
+| Function | Purpose | Security |
+|---|---|---|
+| `admin.set_updated_at()` | Maintains `updated_at` on all tables | SECURITY DEFINER, explicit `search_path` |
+| `admin.protect_last_owner()` | Prevents deleting/demoting the last active owner | SECURITY DEFINER, explicit `search_path` |
+| `public.handle_new_user()` | Auto-creates profile on Auth signup | SECURITY DEFINER, explicit `search_path`, hardcodes `role = 'staff'` |
+
+All security-definer functions use `set search_path = public, pg_temp` to prevent
+search_path injection attacks.
+
 ### Indexes
 
 - Primary key indexes (automatic).
@@ -113,18 +126,21 @@ Filenames lowercase. No unnecessary abstraction or excessive folders.
   authenticated user's own row — no additional index required at this scale.
 - `medicines.updated_at` supports the public "last updated" display.
 
-### Base table privileges
+### RLS policies
 
-RLS restricts rows but does not grant base table privileges. The migration grants:
+Each table has policies split by command type (SELECT / INSERT / UPDATE / DELETE).
+No `WITH CHECK` on DELETE policies (PostgreSQL does not support it). Policies on the
+same table are ORed together by PostgreSQL.
 
-- `anon`: `USAGE` on `public_info`; `SELECT` on all `public_info` tables. No access to
-  `admin` schema or tables (defense in depth).
-- `authenticated`: `USAGE` on both schemas; `SELECT` on all tables; `INSERT/UPDATE/DELETE`
-  on `admin` tables. RLS policies then restrict which rows each authenticated user can
-  touch.
-
-Without these grants, RLS policies are unreachable because the role lacks the base
-privilege. The migration includes them; do not remove them.
+- **`public_info` tables**: Public SELECT for `anon, authenticated using (true)`.
+  Owner-only INSERT/UPDATE/DELETE.
+  Medicines: staff+owner INSERT/UPDATE; owner-only DELETE.
+- **`admin.profiles`**: Staff SELECT own row only; owners SELECT/INSERT/UPDATE/DELETE all.
+  No staff write policy — staff cannot change their own or another user's role.
+- **`admin.stock_records`**: Staff+owner SELECT/INSERT/UPDATE; owner-only DELETE.
+  `updated_by = auth.uid()` in `with check` for stamping.
+- **`admin.stock_import_history`**: Staff+owner SELECT/INSERT/UPDATE own rows; owner-only DELETE.
+- **`admin.pharmacist_contacts` and `admin.licence_documents`**: Staff+owner SELECT; owner-only write.
 
 ### Weekly stock updates and last-updated date
 
@@ -235,19 +251,22 @@ they cannot access private tables even before RLS is evaluated.
 change another user's role, modify owner accounts, or access owner-only settings. All
 profile mutations require the `owner` role.
 
-**Single-pharmacy boundary:** This schema is designed for a single independent pharmacy.
-All data is implicitly scoped to one pharmacy — there is one row in
+**Single-pharmacy boundary:** This schema is designed for a single independent pharmacy
+per Supabase project. All data is implicitly scoped to one pharmacy — there is one row in
 `public_info.pharmacies`, and all medicines, stock records, and imports belong to that
 pharmacy. No `pharmacy_id` column is needed on `profiles`, `stock_records`, or
-`stock_import_history` because there is no multi-branch or multi-pharmacy support in
-Phase 1. If multi-branch support is needed later, a `pharmacy_id` foreign key should be
-added to `profiles`, `stock_records`, and `stock_import_history`, with RLS policies
-scoped to the user's pharmacy.
+`stock_import_history` because there is no multi-branch or multi-pharmacy support.
 
-**Last-owner protection:** RLS does not prevent an owner from deleting or demoting the
-last remaining owner profile. If this happens, no one can manage pharmacy info, staff
-accounts, or delete records. Recovery requires direct access to the Supabase SQL Editor
-as the postgres/superuser role:
+**Reusable per-client architecture:** Each pharmacy client gets their own Supabase project
+with their own database and credentials. The same migration file
+(`supabase/migrations/001_initial_schema.sql`) is applied to each client's project. The
+frontend code (Vite + Vanilla JS) is shared as a template; only environment variables
+(`SUPABASE_URL`, `SUPABASE_ANON_KEY`) and client-specific data differ per deployment.
+
+**Last-owner protection:** A database trigger (`admin.protect_last_owner`) prevents
+deleting or demoting/deactivating the last active owner profile. If this happens through
+direct SQL Editor access (bypassing the trigger), recovery requires direct SQL Editor
+access as the postgres/superuser role:
 
 ```sql
 -- Recover by promoting any active staff user to owner:

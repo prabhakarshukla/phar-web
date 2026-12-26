@@ -46,6 +46,16 @@ API exposes only the `public` schema by default; both custom schemas must be add
 project's exposed API schemas in the dashboard before the frontend can query them. This is
 a one-time project setting (docs/architecture.md), not part of the migration SQL.
 
+**Security-definer functions:**
+Three functions use `SECURITY DEFINER` with explicit `search_path`:
+- `admin.set_updated_at()` — maintains `updated_at` on all tables
+- `admin.protect_last_owner()` — prevents deleting/demoting the last active owner
+- `public.handle_new_user()` — auto-creates profile on Auth signup, hardcodes `role = 'staff'`
+
+**Last-owner protection:**
+A database trigger prevents deleting or demoting the last active owner profile, enforced
+at the database level (not just documented).
+
 **Alternatives considered:**
 - Firebase — rejected: NoSQL document model less natural for structured stock/licence data;
   free-tier pricing model differs.
