@@ -3,6 +3,8 @@
    Demo data is clearly labelled and NOT real inventory.
    ========================================= */
 
+import { applyTranslations } from './i18n.js';
+
 const DEMO_STOCK = [
   {
     name: 'Paracetamol',
@@ -82,7 +84,7 @@ function renderStock() {
         <p class="placeholder-text" data-i18n="stock_empty_demo"></p>
       </div>
     `;
-    // Re-apply translations for empty state
+    applyTranslations();
     return;
   }
 
@@ -115,6 +117,7 @@ function renderStock() {
     `
     )
     .join('');
+  applyTranslations();
 }
 
 function escapeHtml(text) {

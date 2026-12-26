@@ -186,17 +186,16 @@ function setStoredLang(lang) {
 
 export function initI18n() {
   currentLang = getStoredLang();
-  const selector = document.getElementById('lang-switch');
-  if (selector) {
-    selector.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-lang]');
-      if (!btn) return;
-      const lang = btn.getAttribute('data-lang');
-      if (lang && lang !== currentLang) {
-        setLang(lang);
-      }
-    });
-  }
+  // Delegated click listener for all [data-lang] buttons (desktop + mobile menu).
+  // Works regardless of which container the buttons are in.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-lang]');
+    if (!btn) return;
+    const lang = btn.getAttribute('data-lang');
+    if (lang && lang !== currentLang) {
+      setLang(lang);
+    }
+  });
   applyTranslations();
   updateLangButtons();
 }
@@ -224,7 +223,7 @@ export function t(key) {
   return fallback && fallback[key] ? fallback[key] : key;
 }
 
-function applyTranslations() {
+export function applyTranslations() {
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     const key = el.getAttribute('data-i18n');
     const value = t(key);
@@ -236,8 +235,11 @@ function applyTranslations() {
     }
   });
 
-  // Update title
-  document.title = t('nav_home') + ' — Pharmacy Website';
+  // Update title — page-specific based on current URL
+  const isStockPage = window.location.pathname.includes('medicine-stock');
+  document.title = isStockPage
+    ? t('stock_title') + ' — Pharmacy Website'
+    : t('nav_home') + ' — Pharmacy Website';
 
   // Update ARIA labels
   document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
