@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pharmacy Website — Home</title>
+  <meta name="description" content="Public pharmacy information and medicine-stock website. Bilingual (English / Hindi)." />
+  <link rel="stylesheet" href="/src/css/design-tokens.css" />
+  <link rel="stylesheet" href="/src/css/style.css" />
+  <link rel="stylesheet" href="/src/css/components.css" />
+</head>
+<body>
+  <!-- Skip link for keyboard users -->
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <!-- Navigation -->
+  <header class="site-header" id="site-header">
+    <div class="header-inner container">
+      <a href="/" class="brand" aria-label="Pharmacy Website home">
+        Pharmacy<mark>Name</mark>
+      </a>
+
+      <button
+        id="mobile-menu-btn"
+        class="mobile-menu-btn"
+        aria-expanded="false"
+        aria-controls="mobile-menu"
+        aria-label="Open navigation menu"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 6h16M4 12h16M4 18h16" />
+        </svg>
+      </button>
+
+      <nav class="desktop-nav" aria-label="Main navigation">
+        <ul class="nav-list">
+          <li><a href="/" data-i18n="nav_home">Home</a></li>
+          <li><a href="#about" data-i18n="nav_about">About Pharmacy</a></li>
+          <li><a href="medicine-stock.html" data-i18n="nav_stock">Medicine Stock</a></li>
+          <li><a href="#contact" data-i18n="nav_contact">Contact</a></li>
+        </ul>
+      </nav>
+
+      <div class="lang-switch" aria-label="Language selection">
+        <button type="button" data-lang="en" class="lang-btn" aria-pressed="true" data-i18n="lang_en">English</button>
+        <button type="button" data-lang="hi" class="lang-btn" aria-pressed="false" data-i18n="lang_hi">हिन्दी</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Mobile menu -->
+  <div class="mobile-menu" id="mobile-menu" role="dialog" aria-modal="true" aria-hidden="true">
+    <div class="mobile-menu-header">
+      <span class="brand" style="font-size: var(--font-size-lg);">Pharmacy<mark>Name</mark></span>
+      <button id="mobile-menu-close" class="mobile-menu-close" aria-label="Close navigation menu">×</button>
+    </div>
+    <ul class="mobile-nav-list">
+      <li><a href="/" data-i18n="nav_home">Home</a></li>
+      <li><a href="#about" data-i18n="nav_about">About Pharmacy</a></li>
+      <li><a href="medicine-stock.html" data-i18n="nav_stock">Medicine Stock</a></li>
+      <li><a href="#contact" data-i18n="nav_contact">Contact</a></li>
+    </ul>
+    <div class="mobile-lang-switch">
+      <button type="button" data-lang="en" class="lang-btn" aria-pressed="true" data-i18n="lang_en">English</button>
+      <button type="button" data-lang="hi" class="lang-btn" aria-pressed="false" data-i18n="lang_hi">हिन्दी</button>
+    </div>
+  </div>
+
+  <main id="main-content">
+
+    <!-- Hero / Homepage -->
+    <section id="hero" class="hero">
+      <div class="container">
+        <div class="hero-content">
+          <h1 data-i18n="hero_title">Trusted Pharmacy Care in Lucknow</h1>
+          <p data-i18n="hero_intro">Your neighbourhood pharmacy for quality medicines, expert advice, and trusted care.</p>
+          <p><strong data-i18n="hero_location"></strong>: <span class="placeholder-text" data-i18n-aria="hero_location">Lucknow, Uttar Pradesh placeholder</span></p>
+          <div class="hero-cta">
+            <a href="#stock" class="btn btn-primary" data-i18n="hero_cta_stock">View Medicine Stock</a>
+            <a href="#contact" class="btn btn-outline" data-i18n="hero_cta_contact">Contact Pharmacy</a>
+          </div>
+        </div>
+        <div class="hero-visual">
+          <!-- Placeholder image — will be replaced by real pharmacy photograph -->
+          <svg class="img-placeholder" viewBox="0 0 420 320" aria-label="Pharmacy interior placeholder" role="img">
+            <rect width="100%" height="100%" fill="#eef2ee" />
+            <text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#6b7280" font-size="16" font-family="sans-serif">Pharmacy photograph placeholder</text>
+          </svg>
+          <p class="placeholder-text text-center mt-3">Pharmacy photograph will be added by the owner.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- About Pharmacy -->
+    <section id="about" class="section" aria-labelledby="about-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="about-heading" data-i18n="about_title">About Pharmacy</h2>
+          <p data-i18n="about_description_placeholder">Description of the pharmacy will be provided by the owner.</p>
+        </div>
+        <div class="about-grid">
+          <div class="about-photo">
+            <svg class="img-placeholder" viewBox="0 0 400 320" aria-label="Pharmacist profile placeholder" role="img">
+              <rect width="100%" height="100%" fill="#eef2ee" />
+              <text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#6b7280" font-size="16" font-family="sans-serif">Pharmacist photograph placeholder</text>
+            </svg>
+            <p class="placeholder-text text-center mt-3">Registered pharmacist photograph will be added by the owner.</p>
+          </div>
+          <div class="about-details">
+            <div class="placeholder-card">
+              <h3 data-i18n="about_pharmacy_name">Pharmacy Name</h3>
+              <p class="placeholder-text" data-i18n="about_pharmacy_name_placeholder">Pharmacy name will be displayed here</p>
+            </div>
+            <div class="info-item">
+              <strong data-i18n="about_address">Licensed Premises Address</strong>
+              <span class="placeholder-text" data-i18n="about_address_placeholder">Full address will be displayed here</span>
+            </div>
+            <div class="placeholder-card">
+              <h3 data-i18n="about_licence">Drug Licence Information</h3>
+              <p class="placeholder-text" data-i18n="about_licence_placeholder">Licence details will be updated by the pharmacy owner.</p>
+            </div>
+            <div class="placeholder-card">
+              <h3 data-i18n="about_pharmacist">Registered Pharmacist Information</h3>
+              <p class="placeholder-text" data-i18n="about_pharmacist_placeholder">Pharmacist name and credentials will be provided by the pharmacy owner.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Medicine Stock CTA -->
+    <section id="stock-cta" class="section" aria-labelledby="stock-cta-heading">
+      <div class="container">
+        <div class="section-header text-center">
+          <h2 id="stock-cta-heading" data-i18n="stock_title">Medicine Stock</h2>
+          <p data-i18n="stock_cta_description">Browse our available medicines and check stock status.</p>
+        </div>
+        <div class="cta-wrapper text-center">
+          <a href="medicine-stock.html" class="btn btn-primary" data-i18n="hero_cta_stock">View Medicine Stock</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Contact and Opening Hours -->
+    <section id="contact" class="section" aria-labelledby="contact-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="contact-heading" data-i18n="contact_title">Contact Us</h2>
+          <p data-i18n="contact_subtitle">Get in touch or visit us at our pharmacy in Lucknow.</p>
+        </div>
+        <div class="contact-grid">
+          <div class="contact-info">
+            <div class="contact-item">
+              <strong data-i18n="contact_phone">Phone</strong>
+              <span class="placeholder-text" data-i18n="contact_phone_placeholder">Phone number will be displayed here</span>
+            </div>
+            <div class="contact-item">
+              <strong data-i18n="contact_email">Email</strong>
+              <span class="placeholder-text" data-i18n="contact_email_placeholder">Email address will be displayed here</span>
+            </div>
+            <div class="contact-item">
+              <strong data-i18n="contact_address">Address</strong>
+              <span class="placeholder-text" data-i18n="contact_address_placeholder">Full pharmacy address will be displayed here</span>
+            </div>
+            <div class="contact-item">
+              <strong data-i18n="contact_closing">Weekly Closing Day</strong>
+              <span class="placeholder-text" data-i18n="contact_closing_placeholder">Weekly closing day will be displayed here</span>
+            </div>
+            <div class="opening-hours">
+              <h3 data-i18n="contact_opening">Opening Hours</h3>
+              <table>
+                <thead>
+                  <tr><th>Day</th><th>Hours</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td>Monday</td><td><span class="placeholder-text">—</span></td></tr>
+                  <tr><td>Tuesday</td><td><span class="placeholder-text">—</span></td></tr>
+                  <tr><td>Wednesday</td><td><span class="placeholder-text">—</span></td></tr>
+                  <tr><td>Thursday</td><td><span class="placeholder-text">—</span></td></tr>
+                  <tr><td>Friday</td><td><span class="placeholder-text">—</span></td></tr>
+                  <tr><td>Saturday</td><td><span class="placeholder-text">—</span></td></tr>
+                  <tr><td>Sunday</td><td><span class="placeholder-text">—</span></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="contact-map">
+            <div class="map-placeholder" aria-label="Google Maps location placeholder" role="img">
+              Google Maps location placeholder — will be added by the pharmacy owner.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer" aria-label="Footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          Pharmacy<mark>Name</mark>
+          <p>Lucknow, Uttar Pradesh, India</p>
+        </div>
+        <div class="footer-contact">
+          <h4>Contact</h4>
+          <p><span class="placeholder-text">Phone placeholder</span></p>
+          <p><span class="placeholder-text">Email placeholder</span></p>
+          <p><span class="placeholder-text">Address placeholder</span></p>
+        </div>
+        <div class="footer-nav">
+          <h4>Quick Links</h4>
+          <ul>
+            <li><a href="/" data-i18n="footer_nav_home">Home</a></li>
+            <li><a href="#about" data-i18n="footer_nav_about">About Pharmacy</a></li>
+            <li><a href="medicine-stock.html" data-i18n="footer_nav_stock">Medicine Stock</a></li>
+            <li><a href="#contact" data-i18n="footer_nav_contact">Contact</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span data-i18n="footer_copyright">© 2026 Pharmacy Website. All rights reserved.</span>
+        <span class="placeholder-text">All pharmacy details are placeholders pending owner-supplied information.</span>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/src/js/main.js"></script>
+</body>
+</html>

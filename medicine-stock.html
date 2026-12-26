@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Medicine Stock — Pharmacy Website</title>
+  <meta name="description" content="Search and check availability of medicines at our pharmacy." />
+  <link rel="stylesheet" href="/src/css/design-tokens.css" />
+  <link rel="stylesheet" href="/src/css/style.css" />
+  <link rel="stylesheet" href="/src/css/components.css" />
+</head>
+<body>
+  <!-- Skip link for keyboard users -->
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <!-- Navigation -->
+  <header class="site-header" id="site-header">
+    <div class="header-inner container">
+      <a href="index.html" class="brand" aria-label="Pharmacy Website home">
+        Pharmacy<mark>Name</mark>
+      </a>
+
+      <button
+        id="mobile-menu-btn"
+        class="mobile-menu-btn"
+        aria-expanded="false"
+        aria-controls="mobile-menu"
+        aria-label="Open navigation menu"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 6h16M4 12h16M4 18h16" />
+        </svg>
+      </button>
+
+      <nav class="desktop-nav" aria-label="Main navigation">
+        <ul class="nav-list">
+          <li><a href="index.html" data-i18n="nav_home">Home</a></li>
+          <li><a href="index.html#about" data-i18n="nav_about">About Pharmacy</a></li>
+          <li><a href="medicine-stock.html#stock" data-i18n="nav_stock">Medicine Stock</a></li>
+          <li><a href="index.html#contact" data-i18n="nav_contact">Contact</a></li>
+        </ul>
+      </nav>
+
+      <div class="lang-switch" aria-label="Language selection">
+        <button type="button" data-lang="en" class="lang-btn" aria-pressed="true" data-i18n="lang_en">English</button>
+        <button type="button" data-lang="hi" class="lang-btn" aria-pressed="false" data-i18n="lang_hi">हिन्दी</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Mobile menu -->
+  <div class="mobile-menu" id="mobile-menu" role="dialog" aria-modal="true" aria-hidden="true">
+    <div class="mobile-menu-header">
+      <span class="brand" style="font-size: var(--font-size-lg);">Pharmacy<mark>Name</mark></span>
+      <button id="mobile-menu-close" class="mobile-menu-close" aria-label="Close navigation menu">×</button>
+    </div>
+    <ul class="mobile-nav-list">
+      <li><a href="index.html" data-i18n="nav_home">Home</a></li>
+      <li><a href="index.html#about" data-i18n="nav_about">About Pharmacy</a></li>
+      <li><a href="medicine-stock.html#stock" data-i18n="nav_stock">Medicine Stock</a></li>
+      <li><a href="index.html#contact" data-i18n="nav_contact">Contact</a></li>
+    </ul>
+    <div class="mobile-lang-switch">
+      <button type="button" data-lang="en" class="lang-btn" aria-pressed="true" data-i18n="lang_en">English</button>
+      <button type="button" data-lang="hi" class="lang-btn" aria-pressed="false" data-i18n="lang_hi">हिन्दी</button>
+    </div>
+  </div>
+
+  <main id="main-content">
+
+    <!-- Medicine Stock -->
+    <section id="stock" class="section" aria-labelledby="stock-heading" style="background-color: var(--color-bg-secondary);">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="stock-heading" data-i18n="stock_title">Medicine Stock</h2>
+          <p data-i18n="stock_subtitle">Search and check availability of medicines at our pharmacy.</p>
+        </div>
+        <div class="stock-controls">
+          <input
+            type="search"
+            id="stock-search"
+            class="search-input"
+            placeholder="Search medicine name, salt, or company..."
+            data-i18n="stock_search_placeholder"
+            aria-label="Search medicines"
+          />
+          <select id="stock-filter" class="filter-select" aria-label="Filter by availability">
+            <option value="all" data-i18n="stock_filter_all">All Availability</option>
+            <option value="in_stock" data-i18n="stock_filter_in_stock">In Stock</option>
+            <option value="low_stock" data-i18n="stock_filter_low_stock">Low Stock</option>
+            <option value="out_of_stock" data-i18n="stock_filter_out_of_stock">Out of Stock</option>
+          </select>
+          <span id="stock-count" class="placeholder-text"></span>
+        </div>
+        <div class="stock-grid" id="stock-grid"></div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer" aria-label="Footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          Pharmacy<mark>Name</mark>
+          <p>Lucknow, Uttar Pradesh, India</p>
+        </div>
+        <div class="footer-contact">
+          <h4>Contact</h4>
+          <p><span class="placeholder-text">Phone placeholder</span></p>
+          <p><span class="placeholder-text">Email placeholder</span></p>
+          <p><span class="placeholder-text">Address placeholder</span></p>
+        </div>
+        <div class="footer-nav">
+          <h4>Quick Links</h4>
+          <ul>
+            <li><a href="index.html" data-i18n="footer_nav_home">Home</a></li>
+            <li><a href="index.html#about" data-i18n="footer_nav_about">About Pharmacy</a></li>
+            <li><a href="medicine-stock.html#stock" data-i18n="footer_nav_stock">Medicine Stock</a></li>
+            <li><a href="index.html#contact" data-i18n="footer_nav_contact">Contact</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span data-i18n="footer_copyright">© 2026 Pharmacy Website. All rights reserved.</span>
+        <span class="placeholder-text">All pharmacy details are placeholders pending owner-supplied information.</span>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/src/js/main.js"></script>
+</body>
+</html>
