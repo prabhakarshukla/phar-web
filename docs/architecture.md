@@ -98,8 +98,14 @@ Filenames lowercase. No unnecessary abstraction or excessive folders.
   - `pharmacist_contacts (pharmacist_profile_id)`
 - Data types: `text`, `date`, `timestamptz`, `jsonb` (opening hours), `integer` (quantity),
   `boolean` (is_active).
-- Timestamps: `created_at` and `updated_at` (`timestamptz`, default `now()`) on every table;
-  `updated_at` maintained by a shared trigger function (`admin.set_updated_at`).
+- Timestamps: `created_at` and `updated_at` (`timestamptz`, default `now()`) on
+  `public_info.pharmacies`, `public_info.drug_licences`, `public_info.pharmacist_profiles`,
+  `public_info.medicines`, `admin.profiles`, and `admin.pharmacist_contacts`.
+  Exceptions: `admin.stock_records` has `updated_at` only (no `created_at`);
+  `admin.licence_documents` has `uploaded_at` only (no `updated_at`);
+  `admin.stock_import_history` has `created_at` and `completed_at` (no `updated_at`).
+  The shared `admin.set_updated_at()` trigger is attached only to the 7 tables that
+  actually contain an `updated_at` column.
 - `stock_status` values consistent everywhere: `in_stock`, `low_stock`, `out_of_stock`
   (enforced by CHECK constraint).
 - `stock_records.quantity_on_hand` integer `>= 0` (CHECK constraint).
@@ -121,6 +127,12 @@ Filenames lowercase. No unnecessary abstraction or excessive folders.
 All security-definer functions use `set search_path = public, pg_temp` to prevent
 search_path injection attacks. None accept input parameters, so callers cannot
 impersonate another user — `auth.uid()` is used internally.
+
+`EXECUTE` is revoked from `PUBLIC` on all seven functions. Only the two RLS helper
+functions (`public.current_user_role()` and `public.current_user_is_active()`) grant
+`EXECUTE` to `authenticated`. The five trigger-only functions revoke `EXECUTE` from
+`public`, `anon`, and `authenticated` because PostgreSQL invokes them via their
+triggers, not direct client calls.
 
 ### Base table privileges
 
@@ -149,9 +161,11 @@ enforce that only active staff/owners can insert or update these tables.
 
 - Primary key indexes (automatic).
 - Unique constraint indexes (automatic).
-- `medicines.updated_at` supports the public "last updated" display.
-- No additional indexes required: role filtering in policies uses `auth.uid()` against
-  `admin.profiles.id` (primary key), evaluated via SECURITY DEFINER helpers.
+- No explicit secondary index is created in `001_initial_schema.sql` (including no
+  explicit index on `public_info.medicines.updated_at`). Role filtering in policies uses
+  `auth.uid()` against `admin.profiles.id` (primary key), evaluated via SECURITY DEFINER
+  helpers. Add an explicit index on `medicines(updated_at)` or FK columns later if query
+  plans justify it as catalog size grows.
 
 ### RLS policies
 
@@ -172,8 +186,9 @@ subqueries — the helpers are required.
   own or another user's role.
 - **`admin.stock_records`**: Staff+owner SELECT/INSERT/UPDATE; owner-only DELETE.
   `updated_by` auto-stamped by trigger (not set via `with check`).
-- **`admin.stock_import_history`**: Staff+owner SELECT/INSERT/UPDATE; owner-only DELETE.
-  `imported_by` auto-stamped on INSERT only (preserved on UPDATE).
+- **`admin.stock_import_history`**: Staff SELECT/INSERT/UPDATE own rows only
+  (`imported_by = auth.uid()`); owners SELECT/INSERT/UPDATE/DELETE all rows.
+  `imported_by` auto-stamped on INSERT and preserved (`old.imported_by`) on UPDATE.
 - **`admin.pharmacist_contacts` and `admin.licence_documents`**: Staff+owner SELECT;
   owner-only write.
 
@@ -219,8 +234,9 @@ fields already.
   - `owner`: manages pharmacy info, licences, pharmacist profiles, medicines, stock,
     staff accounts, import history, licence documents, pharmacist contacts.
   - `staff`: creates/reads/updates medicines and stock records; creates/reads/updates own
-    import rows; reads profiles, contacts, documents, stock, import history. Staff cannot
-    delete medicines, delete stock records, manage staff accounts, or manage licence
+    import-history rows (`imported_by = auth.uid()`); reads profiles (own row), contacts,
+    documents, and stock records. Staff cannot delete medicines, delete stock records,
+    read/update other users' import-history rows, manage staff accounts, or manage licence
     documents/contacts.
   - `anonymous` / public: read-only on `public_info` tables; no write access to any table;
     no access to `admin` schema.
@@ -252,7 +268,11 @@ postgres/superuser role.
 | Action | Owner | Staff | Anonymous |
 |---|---|---|---|
 | Read public pharmacy/licence/pharmacist/medicines | Yes | Yes | Yes |
-| Read private profiles/stock/imports/contacts/docs | Yes | Yes (read) | No |
+| Read private stock/contacts/docs | Yes | Yes (read) | No |
+| Read own profile | Yes | Yes (own) | No |
+| Read all profiles | Yes | No | No |
+| Read own import history | Yes | Yes (own) | No |
+| Read all import history | Yes | No | No |
 | Create/update medicines | Yes | Yes | No |
 | Delete medicines | Yes | No | No |
 | Create/update any stock record | Yes | Yes | No |

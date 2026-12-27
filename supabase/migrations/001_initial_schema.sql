@@ -228,9 +228,9 @@ begin
 end;
 $$;
 
--- Auto-stamps imported_by = auth.uid() on stock_import_history INSERT/UPDATE.
--- Prevents callers from spoofing another user's ID or modifying ownership of
--- existing import records (UPDATE does not change imported_by).
+-- Auto-stamps imported_by = auth.uid() on stock_import_history INSERT.
+-- Preserves original imported_by on UPDATE so callers (including owners)
+-- cannot spoof or reassign ownership of existing import records.
 create or replace function admin.stamp_imported_by()
 returns trigger
 language plpgsql
@@ -240,6 +240,8 @@ as $$
 begin
     if tg_op = 'INSERT' then
         new.imported_by = auth.uid();
+    elsif tg_op = 'UPDATE' then
+        new.imported_by = old.imported_by;
     end if;
     return new;
 end;
@@ -318,15 +320,24 @@ $$;
 -- Triggers (repeatable: DROP IF EXISTS before CREATE)
 -- ============================================
 
--- updated_at triggers on every table in both schemas
+-- updated_at triggers ONLY on tables that actually contain an updated_at column.
+-- Excluded (no updated_at column): admin.licence_documents, admin.stock_import_history.
 do $$
 declare
     t record;
 begin
     for t in (
-        select schemaname, tablename
-        from pg_tables
-        where schemaname in ('public_info','admin')
+        select tbl.schemaname, tbl.tablename
+        from pg_tables tbl
+        where tbl.schemaname in ('public_info','admin')
+          and exists (
+              select 1
+              from information_schema.columns col
+              where col.table_schema = tbl.schemaname
+                and col.table_name = tbl.tablename
+                and col.column_name = 'updated_at'
+          )
+        order by tbl.schemaname, tbl.tablename
     ) loop
         execute format(
             'drop trigger if exists set_updated_at_%I_%I on %I.%I;
@@ -405,24 +416,22 @@ grant select, insert, update, delete on admin.licence_documents to authenticated
 
 -- ============================================
 -- SECURITY DEFINER function execution permissions
--- Revoke PUBLIC, grant only to authenticated roles that need them.
+-- Revoke PUBLIC from all functions.
+-- Grant EXECUTE to authenticated ONLY on RLS helper functions that policies
+-- invoke directly. Trigger-only functions run via their triggers and do not
+-- require direct EXECUTE grants to authenticated or anon roles.
 -- ============================================
-revoke execute on function public.current_user_role() from public;
-revoke execute on function public.current_user_is_active() from public;
+revoke execute on function public.current_user_role() from public, anon;
+revoke execute on function public.current_user_is_active() from public, anon;
 grant execute on function public.current_user_role() to authenticated;
 grant execute on function public.current_user_is_active() to authenticated;
 
-revoke execute on function admin.set_updated_at() from public;
-revoke execute on function admin.stamp_updated_by() from public;
-revoke execute on function admin.stamp_imported_by() from public;
-revoke execute on function admin.protect_last_owner() from public;
-grant execute on function admin.set_updated_at() to authenticated;
-grant execute on function admin.stamp_updated_by() to authenticated;
-grant execute on function admin.stamp_imported_by() to authenticated;
-grant execute on function admin.protect_last_owner() to authenticated;
+revoke execute on function admin.set_updated_at() from public, anon, authenticated;
+revoke execute on function admin.stamp_updated_by() from public, anon, authenticated;
+revoke execute on function admin.stamp_imported_by() from public, anon, authenticated;
+revoke execute on function admin.protect_last_owner() from public, anon, authenticated;
 
-revoke execute on function public.handle_new_user() from public;
-grant execute on function public.handle_new_user() to authenticated;
+revoke execute on function public.handle_new_user() from public, anon, authenticated;
 
 -- ============================================
 -- RLS Policies
@@ -602,25 +611,63 @@ create policy "Owners delete stock records"
     using (public.current_user_role() = 'owner' and public.current_user_is_active());
 
 -- --- admin.stock_import_history ---
+-- Staff can read, insert, and update ONLY their own import-history records.
+-- Owners can read, insert, update, and delete all import-history records.
+-- imported_by is auto-stamped on INSERT and preserved (old.imported_by) on UPDATE.
 
-create policy "Staff and owners read import history"
+create policy "Owners read all import history"
     on admin.stock_import_history
     for select
     to authenticated
-    using (public.current_user_role() in ('owner','staff') and public.current_user_is_active());
+    using (public.current_user_role() = 'owner' and public.current_user_is_active());
 
-create policy "Staff and owners insert import history"
+create policy "Staff read own import history"
+    on admin.stock_import_history
+    for select
+    to authenticated
+    using (
+        public.current_user_role() = 'staff'
+        and public.current_user_is_active()
+        and imported_by = auth.uid()
+    );
+
+create policy "Owners insert import history"
     on admin.stock_import_history
     for insert
     to authenticated
-    with check (public.current_user_role() in ('owner','staff') and public.current_user_is_active());
+    with check (public.current_user_role() = 'owner' and public.current_user_is_active());
 
-create policy "Staff and owners update import history"
+create policy "Staff insert own import history"
+    on admin.stock_import_history
+    for insert
+    to authenticated
+    with check (
+        public.current_user_role() = 'staff'
+        and public.current_user_is_active()
+        and imported_by = auth.uid()
+    );
+
+create policy "Owners update import history"
     on admin.stock_import_history
     for update
     to authenticated
-    using (public.current_user_role() in ('owner','staff') and public.current_user_is_active())
-    with check (public.current_user_role() in ('owner','staff') and public.current_user_is_active());
+    using (public.current_user_role() = 'owner' and public.current_user_is_active())
+    with check (public.current_user_role() = 'owner' and public.current_user_is_active());
+
+create policy "Staff update own import history"
+    on admin.stock_import_history
+    for update
+    to authenticated
+    using (
+        public.current_user_role() = 'staff'
+        and public.current_user_is_active()
+        and imported_by = auth.uid()
+    )
+    with check (
+        public.current_user_role() = 'staff'
+        and public.current_user_is_active()
+        and imported_by = auth.uid()
+    );
 
 create policy "Owners delete import history"
     on admin.stock_import_history

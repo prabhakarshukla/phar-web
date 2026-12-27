@@ -56,8 +56,10 @@ Seven functions use `SECURITY DEFINER` with explicit `search_path = public, pg_t
 - `admin.protect_last_owner()` — prevents deleting/demoting the last active owner
 - `public.handle_new_user()` — auto-creates profile on Auth signup, hardcodes `role = 'staff'`
 
-None accept input parameters; `auth.uid()` is used internally. EXECUTE is revoked from
-`PUBLIC` and granted only to `authenticated`.
+None accept input parameters; `auth.uid()` is used internally. `EXECUTE` is revoked from
+`PUBLIC` on all seven functions. Only `public.current_user_role()` and
+`public.current_user_is_active()` grant `EXECUTE` to `authenticated`; the five
+trigger-only functions revoke `EXECUTE` from `PUBLIC`, `anon`, and `authenticated`.
 
 **RLS recursion elimination:**
 Profile-role checks in policies use `public.current_user_role()` and
@@ -71,9 +73,10 @@ DEFINER helpers are required to prevent infinite recursion.
 zero active owners. The count excludes the row being modified.
 
 **Auto-stamp triggers:**
-`stamp_updated_by` and `stamp_imported_by` triggers run `BEFORE INSERT OR UPDATE` and
-set the audit field to `auth.uid()`. Callers cannot spoof another user's ID.
-`imported_by` is preserved (not changed) on UPDATE.
+`stamp_updated_by` and `stamp_imported_by` triggers run `BEFORE INSERT OR UPDATE`.
+`stamp_updated_by` sets `updated_by = auth.uid()` on INSERT and UPDATE.
+`stamp_imported_by` sets `imported_by = auth.uid()` on INSERT and explicitly restores
+`old.imported_by` on UPDATE so ownership cannot be spoofed or reassigned.
 
 **Migration repeatability:**
 The migration is one-time: `CREATE TABLE` without `IF NOT EXISTS`. Triggers use

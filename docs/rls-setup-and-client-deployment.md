@@ -60,12 +60,17 @@ Staff members (role = `staff`, is_active = true) can:
 | Action | Allowed? |
 |---|---|
 | Read public pharmacy/licence/pharmacist/medicine data | Yes |
-| Read private profiles, stock records, import history, contacts, documents | Yes |
+| Read private stock records, contacts, documents | Yes |
+| Read own profile (`admin.profiles`) | Yes |
+| Read all profiles (`admin.profiles`) | No |
 | Create stock records (`updated_by` auto-stamped to own auth ID) | Yes |
 | Update stock records (`updated_by` auto-stamped to own auth ID) | Yes |
 | Delete stock records | No |
-| Create import history (`imported_by` auto-stamped to own auth ID) | Yes |
-| Update import history (`imported_by` preserved, not changed) | Yes |
+| Read own import history (`imported_by = auth.uid()`) | Yes |
+| Read other users' import history | No |
+| Create own import history (`imported_by` auto-stamped to own auth ID) | Yes |
+| Update own import history (`imported_by` preserved, not changed) | Yes |
+| Update other users' import history | No |
 | Delete import history | No |
 | Change any user's role (including their own) | No |
 | Modify owner accounts | No |
@@ -146,7 +151,7 @@ spoofing another user's identity:
 | Trigger | Table | Fires on | Behavior |
 |---|---|---|---|
 | `stamp_updated_by` | `admin.stock_records` | BEFORE INSERT OR UPDATE | Sets `updated_by = auth.uid()` |
-| `stamp_imported_by` | `admin.stock_import_history` | BEFORE INSERT OR UPDATE | Sets `imported_by = auth.uid()` on INSERT only; preserves original on UPDATE |
+| `stamp_imported_by` | `admin.stock_import_history` | BEFORE INSERT OR UPDATE | Sets `imported_by = auth.uid()` on INSERT; explicitly preserves `old.imported_by` on UPDATE |
 
 RLS policies still enforce that only active staff/owners can insert or update
 these tables — the trigger only handles the audit field value.
@@ -230,23 +235,28 @@ In the Supabase SQL Editor, run these checks:
 
 ```sql
 -- Confirm RLS is enabled on all tables
-select schemaname, tablename, rowsecurity
-from pg_tables
-join pg_class on pg_class.relname = tablename
-where schemaname in ('public_info','admin');
+select n.nspname as schemaname, c.relname as tablename, c.relrowsecurity as rowsecurity
+from pg_class c
+join pg_namespace n on n.oid = c.relnamespace
+where n.nspname in ('public_info','admin')
+  and c.relkind = 'r'
+order by n.nspname, c.relname;
 
 -- Confirm each table has policies
 select schemaname, tablename, policyname, cmd
 from pg_policies
 where schemaname in ('public_info','admin')
-order by schemaname, tablename, cmd;
+order by schemaname, tablename, cmd, policyname;
 
--- Confirm function execution permissions
-select proname, prodefid::regrole as owner, prosecdef as security_definer
-from pg_proc
-where proname in ('current_user_role','current_user_is_active',
-                  'set_updated_at','stamp_updated_by','stamp_imported_by',
-                  'protect_last_owner','handle_new_user');
+-- Confirm SECURITY DEFINER functions and owners
+select n.nspname, p.proname, p.proowner::regrole as owner, p.prosecdef as security_definer
+from pg_proc p
+join pg_namespace n on n.oid = p.pronamespace
+where n.nspname in ('public','admin')
+  and p.proname in ('current_user_role','current_user_is_active',
+                    'set_updated_at','stamp_updated_by','stamp_imported_by',
+                    'protect_last_owner','handle_new_user')
+order by n.nspname, p.proname;
 ```
 
 ## 15. Common setup errors and recovery steps
@@ -273,9 +283,10 @@ Editor access as the postgres/superuser role (see section 10).
   client must be walked through the bootstrap SQL.
 - **Custom schema exposure is manual**: Must be configured in the Supabase
   dashboard for each client project.
-- **No live database testing in this repository**: The migration is validated
-  by static SQL audit only. Live Supabase validation must be performed by the
-  client during their deployment.
+- **No live database testing in this repository**: The migration and test script
+  have been statically reviewed only. No PostgreSQL or Supabase execution has been
+  performed in this environment. Live database validation must be performed against
+  a disposable test database and again during client deployment.
 - **Migration is one-time**: The migration is designed to be applied once to an
   empty Supabase project. Re-applying it will fail on `CREATE TABLE` (no
   `IF NOT EXISTS`) — triggers use `DROP TRIGGER IF EXISTS` for repeatable
@@ -302,7 +313,7 @@ Editor access as the postgres/superuser role (see section 10).
 1. A disposable local PostgreSQL/Supabase test database (not a client database)
 2. The migration applied: `supabase/migrations/001_initial_schema.sql`
 3. `psql` client installed
-4. The `pgcrypto` extension available (for `crypt()`/`gen_salt()` in test setup)
+4. Run as `postgres`/superuser (the script creates a temporary table and a temporary helper function that it drops before exiting)
 
 ### Test commands
 
@@ -313,53 +324,57 @@ psql -d <test_database> -v ON_ERROR_STOP=on -f tests/rls-validation.sql
 ```
 
 The script:
-- Switches PostgreSQL roles with `SET ROLE anon` / `SET ROLE authenticated`
-- Sets JWT claims with `SET request.jwt.claims.sub = '<uuid>'` and
-  `SET request.jwt.claims.role = '<owner|staff>'`
-- Uses `ON_ERROR_STOP` so any failed assertion produces a non-zero exit code
-- Prints `PASS:` or `FAIL:` for each test via `RAISE NOTICE`
+- Switches PostgreSQL roles with top-level `SET ROLE anon` / `SET ROLE authenticated` and `RESET ROLE`
+- Sets Supabase JWT claims via JSON `request.jwt.claims` (plus legacy `request.jwt.claim.sub` and `request.jwt.claim.role`)
+- Records results (`pass`, `fail`, `skip`) into a session-scoped temp table (`pg_temp.rls_test_results`) via `public._rls_test_assert()`, which is dropped before the script exits
+- Prints `PASS:`, `SKIP:`, and `FAIL:` notices, then raises an exception in the final summary block if any test failed (causing a non-zero exit code under `ON_ERROR_STOP=on`)
+- Does **not** treat arbitrary exceptions as passing security denials; negative tests check specific SQLSTATEs (`42501` or `P0001` with expected message) or exact affected row counts
 
 ### Actual executed test results
 
 **No tests have been executed.** No local PostgreSQL/Supabase instance is
-available in this environment. All test results are pending.
+available in this environment. All test results are pending runtime execution.
 
 ### Tests still pending
 
-All 21 tests in `tests/rls-validation.sql` are untested:
-1. Anonymous public SELECT
-2. Anonymous admin access denial
-3. Anonymous write denial
-4. Staff own profile access
-5. Staff cannot change role
-6. Staff cannot modify another user's profile
-7. Owner can read all profiles
-8. Staff can update medicines
-9. Staff cannot delete medicines
-10. Owner can delete medicines
-11. Staff can insert stock records
-12. `updated_by` auto-stamped
-13. Staff cannot spoof `updated_by`
-14. Inactive accounts denied
-15. Last-owner protection
-16. Non-last-owner deletion works
-17. Demote non-last owner works
-18. No RLS recursion
-19. Staff cannot spoof `imported_by`
-20. Signup trigger creates staff profile
-21. `protect_last_owner` uses advisory lock
+All 25 test cases in `tests/rls-validation.sql` are untested at runtime:
+1. `T01_anon_public_select` — Anonymous public `SELECT` on all 4 `public_info` tables
+2. `T02_anon_admin_denied` — Anonymous `admin` access denied (`42501`)
+3. `T03_anon_write_denied` — Anonymous write denied (`42501`)
+4. `T04_staff_read_own_profile` — Active staff reads own profile only
+5. `T05_staff_cannot_change_role` — Active staff cannot change own role
+6. `T06_staff_cannot_modify_other_profile` — Active staff cannot modify another user's profile
+7. `T07_owner_read_all_profiles` — Active owner sees all fixture profiles
+8. `T08_staff_update_medicines` — Active staff can update medicines
+9. `T09_staff_cannot_delete_medicines` — Active staff cannot delete medicines
+10. `T10_owner_delete_medicines` — Active owner can delete medicines
+11. `T11_staff_insert_stock_record` — Active staff inserts stock record; `updated_by` auto-stamped
+12. `T12_staff_cannot_spoof_updated_by` — Active staff cannot spoof `updated_by`
+13. `T13_inactive_staff_denied_write` — Inactive staff denied write (`42501`)
+14. `T14_staff_import_history_own_and_preserve` — Staff inserts/updates own import history; `imported_by` preserved on update
+15. `T15_staff_import_history_isolation` — Staff cannot read/update owner's import history; owner can update staff's row
+16. `T16_owner_update_licence_document` — Owner can update `admin.licence_documents` (no missing `updated_at` crash)
+17. `T17a_last_owner_delete_blocked` — Deleting last active owner blocked (1-owner state; skipped if pre-existing owners exist)
+18. `T17b_last_owner_demote_blocked` — Demoting last active owner blocked (1-owner state; skipped if pre-existing owners exist)
+19. `T17c_last_owner_deactivate_blocked` — Deactivating last active owner blocked (1-owner state; skipped if pre-existing owners exist)
+20. `T18_non_last_owner_demote_allowed` — Demoting non-last owner succeeds (2-owner state)
+21. `T19_non_last_owner_delete_allowed` — Deleting non-last owner succeeds (2-owner state)
+22. `T20_no_rls_recursion` — No RLS recursion on `admin.profiles`
+23. `T21_signup_trigger_creates_staff` — Fresh `auth.users` insert triggers active `staff` profile creation
+24. `T22_trigger_functions_no_auth_execute` — Trigger-only functions deny `EXECUTE` to `anon`/`authenticated`; helper functions grant to `authenticated`
+25. `T23_protect_last_owner_has_advisory_lock` — Static source check for `pg_advisory_xact_lock` (NOT a concurrency test)
 
 ### Live Supabase validation
 
-**Not performed.** No live Supabase project exists. The migration is validated
-by static SQL audit only. Live Supabase validation must be performed by the
-client during their deployment.
+**Not performed.** No live Supabase project exists. Live validation must be
+performed against a disposable test database first, then during client deployment.
 
 ### Known limitations
 
-- Test concurrency for last-owner removal (two-session test) is not feasible
-  locally and is marked as untested. Source inspection confirms
-  `pg_advisory_xact_lock` is used in `protect_last_owner()`.
+- **Multi-session concurrency is not automated:** `T23` inspects function source
+  text only. A manual two-session concurrency test procedure is documented at the
+  bottom of `tests/rls-validation.sql` and must be executed manually against a
+  disposable PostgreSQL database.
 - The signup trigger test inserts directly into `auth.users`, which fires the
-  actual `on_auth_user_created` trigger. This is the closest approximation to
-  a real Supabase Auth signup without the full Supabase Auth stack.
+  actual `on_auth_user_created` trigger. This approximates Supabase Auth signup
+  without running the full GoTrue/Auth service.
